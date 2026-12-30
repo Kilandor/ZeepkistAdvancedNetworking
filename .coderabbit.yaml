@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+reviews:
+  profile: chill
+  high_level_summary: true
+  poem: false
+  review_status: false
+  collapse_walkthrough: true
+  sequence_diagrams: false
+  auto_review:
+    enabled: true
+    # Review a PR when it opens; later pushes wait for "@coderabbitai review".
+    auto_incremental_review: false
+    drafts: false
+    ignore_title_keywords:
+      - WIP
+  path_instructions:
+    - path: "src/**/*.cs"
+      instructions: >-
+        Relay server and Unity/BepInEx client for game mods; focus on
+        correctness, concurrency, security of untrusted input and compatibility
+        between versions; skip style-only nitpicks.
+chat:
+  auto_reply: true

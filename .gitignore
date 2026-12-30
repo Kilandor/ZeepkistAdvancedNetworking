@@ -1,0 +1,8 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+
+# Runtime data of a locally run server. Anchored so it does not match source folders.
+/data/
