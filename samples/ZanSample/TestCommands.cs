@@ -2,8 +2,10 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 
 using DevLauncher;
+using UnityEngine;
 using ZAN;
 
 namespace ZanSample
@@ -26,10 +28,16 @@ namespace ZanSample
             DevLauncherApi.RegisterCommand("zansample.state", m => new
             {
                 connection = Zan.Service.Connection.ToString(), ping = Zan.Service.Ping, status = zan.Status.ToString(), room = room.State.ToString(),
-                players = room.PlayerCount, isHost = room.IsHost, host = room.HostSteamId.ToString(), paused = room.IsPaused, total = Total, position = positions.Select(p => p.Key + ": " + p.Value).FirstOrDefault(), events = events.ToArray()
+                players = room.PlayerCount, isHost = room.IsHost, host = room.HostSteamId.ToString(), paused = room.IsPaused, total = Total, cars = DescribeCars(), events = events.ToArray()
             });
             DevLauncherApi.RegisterCommand("zansample.count", m => { Count(1); return null; });
-            DevLauncherApi.RegisterCommand("zansample.position", m => { SendPosition(1, 2, 3); return null; });
+            DevLauncherApi.RegisterCommand("zansample.realtime", m => { realtime.Value = (bool)m["on"]; return null; }, "on");
+            // Fake players never drive, so their ghost stays hidden until it gets a first position.
+            DevLauncherApi.RegisterCommand("zansample.wake", m => { foreach (OtherCar c in cars.Values) c.Ghost.Reset(c.GamePosition, c.GameRotation); return null; });
+            DevLauncherApi.RegisterCommand("zansample.drawothers", m => { GameSettingsScriptableObject game = PlayerManager.Instance.instellingen.Settings; bool was = game.online_drawOthers; game.online_drawOthers = (bool)m["on"]; return new { was }; }, "on");
+            // Gives fake players the game's own position updates too, two seconds late, like a real player's.
+            DevLauncherApi.RegisterCommand("zansample.gamefeed", m => { room.LatestReceived += GameFeed; return null; });
+            DevLauncherApi.RegisterCommand("zansample.trace", async m => await Trace((float)m["seconds"]), "seconds");
             DevLauncherApi.RegisterCommand("zansample.announce", m => room.SetListing(new ZanWriter().String("sample").ToArray()).ToString());
             DevLauncherApi.RegisterCommand("zansample.listings", async m => (object)(await zan.GetListingsAsync()).Select(l => new { l.LobbyId, players = l.PlayerCount, text = l.Reader().String() }).ToArray());
             DevLauncherApi.RegisterCommand("zansample.leavelobby", m => { FindObjectOfType<PhotonZeepkist>().DisconnectFromZeepkistRoom(); return null; });
@@ -43,6 +51,47 @@ namespace ZanSample
                 ping.Value = (bool)m["ping"]; stats.Value = (bool)m["stats"]; on.Value = (bool)m["enabled"];
                 return null;
             }, "ping", "stats", "enabled");
+        }
+
+        private async void GameFeed(ZanMessage message)
+        {
+            if (!CarPose.TryRead(message, out CarPose pose) || !cars.TryGetValue(message.SenderSteamId, out OtherCar car) || car.Ghost == null) return;
+            await Task.Delay(2000);
+            Vector3 turn = pose.Rotation.eulerAngles;
+            car.Ghost.UpdatePosition(new ZeepkistNetworking.PlayerZeepkistPositionPacket
+            {
+                SentTime = ZeepkistClient.NetworkClientManager.Instance.ServerTime.Time,
+                TransformState = new ZeepkistNetworking.NetworkTransformState
+                {
+                    PositionX = pose.Position.x, PositionY = pose.Position.y, PositionZ = pose.Position.z, RotAngleX = turn.x, RotAngleY = turn.y, RotAngleZ = turn.z,
+                    HasPositionX = true, HasPositionY = true, HasPositionZ = true, HasRotAngleX = true, HasRotAngleY = true, HasRotAngleZ = true
+                }
+            });
+        }
+
+        /// <summary>How evenly the first other car moves on screen, frame by frame.</summary>
+        private async Task<object> Trace(float seconds)
+        {
+            OtherCar car = cars.Values.First();
+            Transform model = car.Ghost.ghostModel.transform;
+            var speeds = new List<float>();
+            Vector3 last = model.position;
+            float until = Time.unscaledTime + seconds;
+            while (Time.unscaledTime < until)
+            {
+                await Task.Yield();
+                if (Time.unscaledDeltaTime <= 0) continue;
+                speeds.Add(Vector3.Distance(model.position, last) / Time.unscaledDeltaTime);
+                last = model.position;
+            }
+            speeds.RemoveAt(0);
+            float average = speeds.Average();
+            TryGetMyCar(out CarPose mine);
+            return new
+            {
+                frames = speeds.Count, average, slowest = speeds.Min(), fastest = speeds.Max(), uneven = Mathf.Sqrt(speeds.Average(s => (s - average) * (s - average))),
+                shown = model.gameObject.activeInHierarchy, at = model.position.ToString(), game = car.GamePosition.ToString(), myCar = mine.Position.ToString(), toMyCar = Vector3.Distance(model.position, mine.Position)
+            };
         }
     }
 }
