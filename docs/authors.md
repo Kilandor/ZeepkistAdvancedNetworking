@@ -40,6 +40,8 @@ A key belongs to one mod: your plugin's GUID has to match it. Dev keys work for 
 
 `Send` and `SendLatest` can go to everyone, the host, one player or groups. The relay sends nothing to anyone else.
 
+A listing holds the lobby's ID, and that is enough to join, also when the lobby is private. ZAN passes on every listing as it is. If private lobbies should stay out, check `ZeepkistNetwork.CurrentLobby.IsPublic` first, and use `ZeepkistNetwork.LobbyVisibilityChanged` to remove the listing with `SetListing(null)` when the host changes it.
+
 ## Who is host
 
 | `HostMode` | Meaning |
