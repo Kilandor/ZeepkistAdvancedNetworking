@@ -7,6 +7,8 @@
     <DevLauncherDll>G:\SteamLibrary\steamapps\common\Zeepkist\BepInEx\plugins\Sideloaded\Plugins\Dev\DevLauncher\DevLauncher.dll</DevLauncherDll>
   </PropertyGroup>
   <PropertyGroup Condition="Exists('$(DevLauncherDll)')"><DefineConstants>$(DefineConstants);DEVLAUNCHER</DefineConstants></PropertyGroup>
+  <!-- The default key, kept out of the repo: set SampleKey in ZanSample.csproj.user. Without it, players paste one in the settings. -->
+  <ItemGroup Condition="'$(SampleKey)' != ''"><AssemblyMetadata Include="ZanKey" Value="$(SampleKey)" /></ItemGroup>
   <ItemGroup>
     <!-- A mod only needs Zan.Api.dll, and doesn't ship it: it comes with the ZAN mod. -->
     <ProjectReference Include="..\..\src\Zan.Api\Zan.Api.csproj" Private="false" />

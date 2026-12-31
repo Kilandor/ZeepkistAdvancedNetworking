@@ -25,8 +25,10 @@ namespace ZanSample
 
         private void Awake()
         {
-            // The key comes from the config here because this is a sample. A real mod has its key in the code.
-            ConfigEntry<string> key = Config.Bind("General", "Key", "", "The key you were given for this mod.");
+            // The key is a setting here because this is a sample. A real mod has its key in the code.
+            ConfigEntry<string> key = Config.Bind("General", "Key", BuiltInKey(), "The key you were given for this mod. Leave it empty to use the default.");
+            // Older versions saved an empty key.
+            if (string.IsNullOrWhiteSpace(key.Value)) key.Value = (string)key.DefaultValue;
             countKey = Config.Bind("General", "Count key", KeyCode.F8, "Adds one to the total everyone sees.");
             showBox = Config.Bind("General", "Show box", false, "Shows the box with the total and the other players' cars at the top of the screen.");
             boxKey = Config.Bind("General", "Box key", KeyCode.Home, "Shows or hides the box.");
@@ -53,6 +55,13 @@ namespace ZanSample
         {
             Logger.LogInfo($"ZAN says: {zan.Status} {zan.StatusMessage}");
             if (zan.Status == ZanModStatus.Refused) PlayerManager.Instance.messenger.LogError(WhyRefused, 10);
+        }
+
+        private static string BuiltInKey()
+        {
+            foreach (System.Reflection.AssemblyMetadataAttribute data in typeof(Plugin).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false))
+                if (data.Key == "ZanKey") return data.Value;
+            return "";
         }
 
         private string WhyRefused => noKey ? "ZAN sample has no key. Paste it in Zeep Settings > ZanSample > Key and restart the game." : "ZAN sample can't connect: " + zan.StatusMessage;

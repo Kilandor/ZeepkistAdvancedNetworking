@@ -48,11 +48,45 @@ namespace ZanSample
         private readonly List<CarPose> poses = new List<CarPose>();
         private float clockDifference, shownDifference, lastArrival, lastShown;
 
-        // The game's own ghost, and where the game itself had it.
+        // The game's own ghost, and how the game itself had it.
         public NetworkedZeepkistGhost Ghost;
         public Vector3 GamePosition;
-        public Quaternion GameRotation;
-        public bool Moved;
+        private Quaternion gameRotation;
+        private bool gameDead, gamePhotoMode, moved;
+
+        /// <summary>Remembers how the game has the ghost. Call this right after the game updated it.</summary>
+        public void Remember(NetworkedZeepkistGhost ghost)
+        {
+            Ghost = ghost;
+            GamePosition = ghost.ghostModel.transform.position;
+            gameRotation = ghost.ghostModel.transform.rotation;
+            gameDead = ghost.isDead;
+            gamePhotoMode = ghost.isPhotoMode;
+        }
+
+        public void Show(CarPose pose)
+        {
+            moved = true;
+            Ghost.ghostModel.transform.SetPositionAndRotation(pose.Position, pose.Rotation);
+            Ghost.cameraManModel.transform.SetPositionAndRotation(pose.Position, pose.Rotation);
+            // The game learns these late too.
+            Ghost.isDead = pose.Crashed;
+            Ghost.isPhotoMode = false;
+        }
+
+        /// <summary>
+        /// Gives the ghost back to the game as it was. The game sets "crashed" and "photo mode" only once, when they change,
+        /// so without this it would never show that a player went into photo mode.
+        /// </summary>
+        public void GiveBack()
+        {
+            if (!moved) return;
+            moved = false;
+            if (Ghost == null) return;
+            Ghost.ghostModel.transform.SetPositionAndRotation(GamePosition, gameRotation);
+            Ghost.isDead = gameDead;
+            Ghost.isPhotoMode = gamePhotoMode;
+        }
 
         public void Add(CarPose pose, float now)
         {

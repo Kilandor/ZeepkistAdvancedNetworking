@@ -33,10 +33,17 @@ namespace ZanSample
             DevLauncherApi.RegisterCommand("zansample.count", m => { Count(1); return null; });
             DevLauncherApi.RegisterCommand("zansample.realtime", m => { realtime.Value = (bool)m["on"]; return null; }, "on");
             // Fake players never drive, so their ghost stays hidden until it gets a first position.
-            DevLauncherApi.RegisterCommand("zansample.wake", m => { foreach (OtherCar c in cars.Values) c.Ghost.Reset(c.GamePosition, c.GameRotation); return null; });
+            DevLauncherApi.RegisterCommand("zansample.wake", m => { foreach (OtherCar c in cars.Values) c.Ghost.Reset(c.GamePosition, c.Ghost.ghostModel.transform.rotation); return null; });
             DevLauncherApi.RegisterCommand("zansample.drawothers", m => { GameSettingsScriptableObject game = PlayerManager.Instance.instellingen.Settings; bool was = game.online_drawOthers; game.online_drawOthers = (bool)m["on"]; return new { was }; }, "on");
             // Gives fake players the game's own position updates too, two seconds late, like a real player's.
             DevLauncherApi.RegisterCommand("zansample.gamefeed", m => { room.LatestReceived += GameFeed; return null; });
+            // What the game itself hears when a player goes into photo mode or comes back.
+            DevLauncherApi.RegisterCommand("zansample.photomode", m =>
+            {
+                foreach (OtherCar c in cars.Values) c.Ghost.ZeepkistStateChanged(new ZeepkistNetworking.PlayerZeepkistStatePacket { Time = ZeepkistClient.NetworkClientManager.Instance.ServerTime.Time, IsPhotoMode = (bool)m["on"] });
+                return null;
+            }, "on");
+            DevLauncherApi.RegisterCommand("zansample.shown", m => cars.Values.Select(c => new { car = c.Ghost.ghostModel.gameObject.activeSelf, camera = c.Ghost.cameraManModel.gameObject.activeSelf, photoMode = c.Ghost.isPhotoMode }).ToArray());
             DevLauncherApi.RegisterCommand("zansample.trace", async m => await Trace((float)m["seconds"]), "seconds");
             DevLauncherApi.RegisterCommand("zansample.announce", m => room.SetListing(new ZanWriter().String("sample").ToArray()).ToString());
             DevLauncherApi.RegisterCommand("zansample.listings", async m => (object)(await zan.GetListingsAsync()).Select(l => new { l.LobbyId, players = l.PlayerCount, text = l.Reader().String() }).ToArray());
