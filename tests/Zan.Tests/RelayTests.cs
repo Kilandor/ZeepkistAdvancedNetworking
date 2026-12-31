@@ -78,7 +78,9 @@ public class RelayTests
     {
         await using World w = await World.Start();
         Directory.CreateDirectory(Path.Combine(w.Settings.DataFolder, "logs"));
-        Player a = w.Add(1).Join(ZanHostMode.AnyPlayer), b = w.Add(2).Join(), c = w.Add(3, key: "", version: "1.0\nfake line").Join();
+        Player a = w.Add(1).Join(ZanHostMode.AnyPlayer);
+        await w.Together(a); // so it is always the host
+        Player b = w.Add(2).Join(), c = w.Add(3, key: "", version: "1.0\nfake line").Join();
         await w.Together(a, b);
         b.Room.SendLatest(1, B("pos"));
         await w.Until(() => a.Latest.Count == 1, "position");

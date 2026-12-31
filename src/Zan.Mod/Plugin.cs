@@ -15,9 +15,10 @@ namespace ZAN.Mod
 {
     /// <summary>Connects the game to the client core: Steam login, which lobby, whose turn as host, and the displays.</summary>
     [BepInPlugin(Id, "ZeepkistAdvancedNetworking", Version)]
+    [BepInDependency("ZeepSDK", BepInDependency.DependencyFlags.SoftDependency)] // only for the windows
     public sealed class Plugin : BaseUnityPlugin
     {
-        public const string Id = "com.kilandor.zan", Version = "0.1.3";
+        public const string Id = "com.kilandor.zan", Version = "0.1.4";
 
         private ZanCore core;
         private ConfigEntry<bool> on;
@@ -40,7 +41,7 @@ namespace ZAN.Mod
             });
             core.Enabled = on.Value;
             on.SettingChanged += (_, __) => { core.Enabled = on.Value; log.Write(on.Value ? "Switched on" : "Switched off"); };
-            display = new Display(Config, core);
+            display = new Display(Config, core, Logger);
             Zan.Service = core;
             ZeepkistNetwork.ConnectedToGameServer += CheckLobbyNow;
             ZeepkistNetwork.DisconnectedFromGameServer += LeftLobby;
@@ -63,12 +64,11 @@ namespace ZAN.Mod
             display.Update();
         }
 
-        private void OnGUI() => display.Draw();
-
         private void OnDestroy()
         {
             ZeepkistNetwork.ConnectedToGameServer -= CheckLobbyNow;
             ZeepkistNetwork.DisconnectedFromGameServer -= LeftLobby;
+            display?.Remove();
             core?.Dispose();
             log?.Write("Closed");
             log?.Dispose();

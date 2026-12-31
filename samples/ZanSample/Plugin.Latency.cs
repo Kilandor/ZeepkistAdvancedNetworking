@@ -1,10 +1,10 @@
-using System;
 using System.Collections.Generic;
 using System.Linq;
 
 using BepInEx.Configuration;
 using UnityEngine;
 using ZAN;
+using ZAN.Windows;
 
 namespace ZanSample
 {
@@ -20,14 +20,14 @@ namespace ZanSample
         private readonly Dictionary<ulong, Latency> latencies = new Dictionary<ulong, Latency>();
         private ConfigEntry<bool> showLatency;
         private ConfigEntry<KeyCode> latencyKey;
-        private float nextStamp, lastLatencyLog, nextLatencyText;
-        private GUIStyle leftText, rightText;
-        private List<string[]> latencyRows = new List<string[]>();
+        private float nextStamp, lastLatencyLog;
+        private ZeepWindow latencyList;
 
         private void SetupLatency()
         {
-            showLatency = Config.Bind("Latency", "Show latency test", false, "Shows how long the other players' updates take to reach the relay and you.");
+            showLatency = Config.Bind("Latency", "Show latency test", false, "Shows a list of the other players, with how many milliseconds their updates take to the server, to you, and until you see them. A ! means late or lost updates. BepInEx/ZAN.log has more numbers.");
             latencyKey = Config.Bind("Latency", "Latency test key", KeyCode.PageUp, "Shows or hides the latency test.");
+            latencyList = new ZeepWindow("ZAN sample latency", Config.Bind("Latency", "Position", new Vector2(0.25f, 0), "Where the list is" + PositionHelp), 0.5f, () => showLatency.Value, FillLatency, Logger);
             room.LatestReceived += OnStamp;
             room.PlayerLeft += player => latencies.Remove(player);
             room.Closed += _ => latencies.Clear();
@@ -35,7 +35,7 @@ namespace ZanSample
 
         private void UpdateLatency()
         {
-            if (Input.GetKeyDown(latencyKey.Value)) { showLatency.Value = !showLatency.Value; nextLatencyText = 0; }
+            Toggle(latencyKey, showLatency);
             if (Time.unscaledTime - lastLatencyLog < (showLatency.Value ? LogEvery : LogEveryWhenHidden)) return;
             lastLatencyLog = Time.unscaledTime;
             foreach (var other in latencies)
@@ -67,58 +67,46 @@ namespace ZanSample
             latency.Stamp(message, sent, gameTime, error);
         }
 
-        private string[] LatencyHeader(string name) => new[] { name, "now", "average", "worst", "accuracy" };
-
-        private void DrawLatency(float top)
+        /// <summary>One line for each other player, the slowest first.</summary>
+        private void FillLatency(WindowContent content)
         {
-            if (!showLatency.Value || Event.current.type != EventType.Repaint) return;
-            if (leftText == null)
+            const int most = 16;
+            const float name = 140, column = 54;
+            // Players with an older version send cars, but nothing to measure with.
+            var players = latencies.Keys.Union(cars.Keys).Select(id => (id, times: latencies.TryGetValue(id, out Latency latency) ? latency : null))
+                .OrderByDescending(p => p.times?.ToMe ?? -1).ThenBy(p => p.id).ToList();
+            content.Width = 2 * WindowContent.Pad + name + 3 * column;
+            float y = WindowContent.Pad;
+            void Line(string first, string relay, string me, string seen, Color32 color)
             {
-                leftText = new GUIStyle(GUI.skin.label) { fontSize = 13, padding = new RectOffset(), margin = new RectOffset(), wordWrap = false, alignment = TextAnchor.MiddleLeft };
-                leftText.normal.textColor = Color.white;
-                rightText = new GUIStyle(leftText) { alignment = TextAnchor.MiddleRight };
+                content.Text(WindowContent.Pad, y, name, first, color);
+                content.Text(WindowContent.Pad + name, y, column, relay, color, true);
+                content.Text(WindowContent.Pad + name + column, y, column, me, color, true);
+                content.Text(WindowContent.Pad + name + 2 * column, y, column, seen, color, true);
+                y += WindowContent.Row;
             }
-            // Numbers that change every frame can't be read.
-            if (Time.unscaledTime >= nextLatencyText) { nextLatencyText = Time.unscaledTime + 0.5f; latencyRows = LatencyText(); }
-
-            const float width = 480, row = 18, pad = 10;
-            Matrix4x4 before = GUI.matrix;
-            float scale = Mathf.Max(1, Screen.height / 1080f);
-            GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1));
-            var box = new Rect((Screen.width / scale - width) / 2, top / scale + 10, width, 2 * pad + row * latencyRows.Count);
-            GUI.DrawTexture(box, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, new Color(0.07f, 0.08f, 0.1f, 0.88f), 0, 0);
-            float y = box.y + pad;
-            foreach (string[] line in latencyRows)
+            Line("Player (ms)", "Server", "You", "Seen", WindowContent.Dim);
+            foreach (var (id, times) in players.Take(most))
             {
-                leftText.Draw(new Rect(box.x + pad, y, width - 2 * pad, row), line[0], false, false, false, false);
-                for (int i = 1; i < line.Length; i++) rightText.Draw(new Rect(box.x + 150 + 65 * i, y, 60, row), line[i], false, false, false, false);
-                y += row;
+                string who = NameOf(id);
+                if (who.Length > 16) who = who.Substring(0, 15) + "…";
+                bool trouble = times != null && times.Trouble;
+                Line(who, Number(times?.ToRelay), Number(times?.ToMe), Number(times?.OnScreen), trouble ? WindowContent.Fair : WindowContent.White);
+                if (trouble) content.Text(WindowContent.Pad + name - 10, y - WindowContent.Row, 20, "!", WindowContent.Bad);
             }
-            GUI.matrix = before;
+            if (players.Count > most) Line($"and {players.Count - most} more", "", "", "", WindowContent.Dim);
+            if (players.Count == 0) Line(room.State == ZanRoomState.Joined ? "Nobody else here has this mod" : "Not in a room", "", "", "", WindowContent.Dim);
+            content.Height = y + WindowContent.Pad;
         }
 
-        private List<string[]> LatencyText()
-        {
-            var rows = new List<string[]> { new[] { $"Latency test, last {Latency.Window} seconds, in ms ({latencyKey.Value} hides this)" } };
-            if (room.State != ZanRoomState.Joined) rows.Add(new[] { "Not in a room" });
-            else if (Zan.Service.ServerTimeError < 0) rows.Add(new[] { "Working out the relay's clock" });
-            else if (room.PlayerCount < 2) rows.Add(new[] { "Nobody else here has this mod" });
-            else if (latencies.Count == 0) rows.Add(new[] { "Waiting for the others. They need sample 0.2.3 or later" });
-            foreach (var other in latencies)
-            {
-                rows.Add(new[] { "" });
-                rows.Add(LatencyHeader("From " + NameOf(other.Key)));
-                rows.AddRange(other.Value.Rows(Zan.Service.ServerTimeError));
-            }
-            if (latencies.Count > 0 && realtime.Value) rows.Add(new[] { $"On screen includes {smoothing.Value} ms of smoothing" });
-            return rows;
-        }
+        private static string Number(double? ms) => ms == null ? "-" : ms.Value.ToString("0");
     }
 
     /// <summary>The measured times of one other player.</summary>
     internal sealed class Latency
     {
         public const int Window = 10;
+        private const float Recently = 2, LongGap = 0.1f, Pause = 1, Late = 50;
 
         /// <summary>One step of the way, in milliseconds, over the last seconds.</summary>
         private sealed class Step
@@ -130,6 +118,13 @@ namespace ZanSample
             public bool Any { get { Trim(); return samples.Count > 0; } }
             private void Trim() { while (samples.Count > 0 && Time.unscaledTime - samples.Peek().at > Window) samples.Dequeue(); }
 
+            public double? Recent(float seconds)
+            {
+                double sum = 0; int count = 0;
+                foreach (var s in samples) if (Time.unscaledTime - s.at <= seconds) { sum += s.ms; count++; }
+                return count == 0 ? (double?)null : sum / count;
+            }
+
             public string[] Row(string name, int accuracy) => Any
                 ? new[] { name, $"{last:0}", $"{samples.Average(s => s.ms):0}", $"{samples.Max(s => s.ms):0}", "±" + accuracy }
                 : new[] { name, "-", "-", "-", "" };
@@ -139,7 +134,14 @@ namespace ZanSample
         // Add this to the sender's own clock, in milliseconds, to get the relay's.
         private double toRelayClock;
         private int senderError;
-        private float lastCar = float.MinValue;
+        private float lastCar = float.MinValue, lastCarSent, lastTrouble = float.MinValue;
+
+        /// <summary>Averages of the last moments: until the relay had it, until this player had it, until it was on screen.</summary>
+        public double? ToRelay => toRelay.Recent(Recently);
+        public double? ToMe => received.Recent(Recently);
+        public double? OnScreen => onScreen.Recent(Recently);
+        /// <summary>Updates came late or not at all just now.</summary>
+        public bool Trouble => Time.unscaledTime - lastTrouble < Recently;
 
         public bool HasSamples => received.Any;
 
@@ -154,6 +156,11 @@ namespace ZanSample
         public void Car(ZanMessage message, float gameTime)
         {
             lastCar = Time.unscaledTime;
+            // Updates leave 25 times per second. A long gap in when they were sent means some got lost, unless the player stopped driving.
+            float gap = gameTime - lastCarSent;
+            lastCarSent = gameTime;
+            double took = message.ReceivedTime - (gameTime * 1000.0 + toRelayClock);
+            if (gap > LongGap && gap < Pause || received.Any && took > received.Recent(Window) + Late) lastTrouble = Time.unscaledTime;
             Measure(message, gameTime * 1000.0 + toRelayClock);
         }
 

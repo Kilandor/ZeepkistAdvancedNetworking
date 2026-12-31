@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>netstandard2.1</TargetFramework>
+    <!-- What most Zeepkist mods use, and what the game's UI library compiles against. The game itself also has everything of netstandard 2.1, which LiteNetLib needs. -->
+    <TargetFramework>net472</TargetFramework>
+    <AssetTargetFallback>$(AssetTargetFallback);netstandard2.1</AssetTargetFallback>
     <AssemblyName>ZeepkistAdvancedNetworking</AssemblyName>
     <RootNamespace>ZAN.Mod</RootNamespace>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
@@ -12,12 +14,9 @@
     <Compile Include="..\Zan.Protocol\*.cs;..\Zan.Client\*.cs" LinkBase="Core" />
     <ProjectReference Include="..\Zan.Api\Zan.Api.csproj" />
     <PackageReference Include="LiteNetLib" Version="2.1.7" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="BepInEx.Core" Version="5.4.21" ExcludeAssets="runtime" PrivateAssets="all" />
-    <PackageReference Include="Zeepkist.GameLibs" Version="18.18.2108" ExcludeAssets="all" GeneratePathProperty="true" PrivateAssets="all" />
-  </ItemGroup>
-  <ItemGroup>
-    <Reference Include="$(PkgZeepkist_GameLibs)\lib\Zeepkist.dll;$(PkgZeepkist_GameLibs)\lib\ZeepkistNetworking.dll;$(PkgZeepkist_GameLibs)\lib\Facepunch.Steamworks.dll;$(PkgZeepkist_GameLibs)\lib\UnityEngine.dll;$(PkgZeepkist_GameLibs)\lib\UnityEngine.CoreModule.dll;$(PkgZeepkist_GameLibs)\lib\UnityEngine.IMGUIModule.dll;$(PkgZeepkist_GameLibs)\lib\UnityEngine.TextRenderingModule.dll;$(PkgZeepkist_GameLibs)\lib\UnityEngine.InputLegacyModule.dll">
-      <Private>false</Private>
-    </Reference>
+    <PackageReference Include="Zeepkist.GameLibs" Version="18.18.2108" ExcludeAssets="runtime" PrivateAssets="all" />
+    <PackageReference Include="ZeepSDK" Version="2.7.6" ExcludeAssets="runtime" PrivateAssets="all" />
   </ItemGroup>
 </Project>

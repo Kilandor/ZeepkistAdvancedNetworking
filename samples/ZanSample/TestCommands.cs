@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using DevLauncher;
 using UnityEngine;
 using ZAN;
+using ZAN.Windows;
 
 namespace ZanSample
 {
@@ -37,7 +38,8 @@ namespace ZanSample
             DevLauncherApi.RegisterCommand("zansample.drawothers", m => { GameSettingsScriptableObject game = PlayerManager.Instance.instellingen.Settings; bool was = game.online_drawOthers; game.online_drawOthers = (bool)m["on"]; return new { was }; }, "on");
             // Gives fake players the game's own position updates too, two seconds late, like a real player's.
             DevLauncherApi.RegisterCommand("zansample.gamefeed", m => { room.LatestReceived += GameFeed; return null; });
-            DevLauncherApi.RegisterCommand("zansample.latency", m => { showLatency.Value = (bool)m["on"]; return LatencyText().Select(r => string.Join(" | ", r)).ToArray(); }, "on");
+            DevLauncherApi.RegisterCommand("zansample.latency", m => { showLatency.Value = (bool)m["on"]; var c = new WindowContent(); FillLatency(c); return c.Items.Where(i => i.Text != null).GroupBy(i => i.Area.y).Select(g => string.Join(" | ", g.Select(i => i.Text))).ToArray(); }, "on");
+            DevLauncherApi.RegisterCommand("zansample.box", m => { showBox.Value = (bool)m["on"]; return null; }, "on");
             // What the game itself hears when a player goes into photo mode or comes back.
             DevLauncherApi.RegisterCommand("zansample.photomode", m =>
             {
