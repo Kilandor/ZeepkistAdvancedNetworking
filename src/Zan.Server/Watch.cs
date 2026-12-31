@@ -56,3 +56,57 @@ public sealed class KnownFiles(string folder)
         return true;
     }
 }
+
+/// <summary>Who connects, joins rooms and leaves, and why. One file per day in data/logs, kept for a few days. No addresses, only Steam IDs.</summary>
+public sealed class PlayerLog(string dataFolder, int keepDays, ILogger log) : IDisposable
+{
+    private const int LinesPerSecond = 300;
+
+    private readonly string folder = Path.Combine(dataFolder, "logs");
+    private readonly System.Text.StringBuilder waiting = new();
+    private int lines;
+    private DateTime cleaned;
+
+    public void Write(string text)
+    {
+        if (keepDays <= 0) return;
+        lock (waiting)
+        {
+            if (++lines > LinesPerSecond) return;
+            // Mod versions and lobby names come from players, so they must not be able to add lines of their own.
+            waiting.Append($"{DateTime.UtcNow:yyyy-MM-dd HH:mm:ss.fff} ").Append(text.Select(c => char.IsControl(c) ? ' ' : c).Take(400).ToArray()).Append('\n');
+        }
+    }
+
+    /// <summary>Called every second, so a busy moment is one write.</summary>
+    public void Flush()
+    {
+        if (keepDays <= 0) return;
+        DateTime now = DateTime.UtcNow;
+        string text;
+        lock (waiting)
+        {
+            if (lines > LinesPerSecond) waiting.Append($"{now:yyyy-MM-dd HH:mm:ss.fff} {lines - LinesPerSecond} more lines left out\n");
+            text = waiting.ToString();
+            waiting.Clear();
+            lines = 0;
+        }
+        try
+        {
+            if (text != "")
+            {
+                Directory.CreateDirectory(folder);
+                File.AppendAllText(Path.Combine(folder, $"players-{now:yyyy-MM-dd}.log"), text);
+            }
+            if (cleaned == now.Date) return;
+            cleaned = now.Date;
+            if (!Directory.Exists(folder)) return;
+            foreach (string file in Directory.GetFiles(folder, "players-*.log"))
+                if (DateTime.TryParseExact(Path.GetFileNameWithoutExtension(file)["players-".Length..], "yyyy-MM-dd", null, System.Globalization.DateTimeStyles.None, out DateTime day) && day <= now.Date.AddDays(-keepDays))
+                    File.Delete(file);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.LogWarning("Can't write the player log: {Error}", e.Message); }
+    }
+
+    public void Dispose() => Flush();
+}

@@ -18,6 +18,7 @@ public sealed class Relay : IDisposable
     private readonly Store store;
     private readonly Warnings warnings;
     private readonly KnownFiles files;
+    private readonly PlayerLog players;
     private readonly ILogger log;
     private readonly BlockingCollection<Action> inbox = [];
     private readonly Thread thread;
@@ -34,10 +35,11 @@ public sealed class Relay : IDisposable
     private long tick;
     private double busyMs;
 
-    public Relay(Settings settings, Store store, Warnings warnings, KnownFiles files, ILogger log)
+    public Relay(Settings settings, Store store, Warnings warnings, KnownFiles files, PlayerLog players, ILogger log)
     {
-        this.settings = settings; this.store = store; this.warnings = warnings; this.files = files; this.log = log;
+        this.settings = settings; this.store = store; this.warnings = warnings; this.files = files; this.players = players; this.log = log;
         store.Reload(p => log.LogError("{Problem}", p));
+        players.Write("The relay started");
         thread = new Thread(Run) { IsBackground = true, Name = "relay" };
         thread.Start();
     }
@@ -71,16 +73,17 @@ public sealed class Relay : IDisposable
         Post(() => OnFrame(link, frame));
     }
 
-    public void Lost(ILink link) => Post(() => OnLost(link));
+    public void Lost(ILink link, string why) => Post(() => OnLost(link, why));
 
     private void Post(Action work) { if (!stopping) try { inbox.Add(work); } catch (InvalidOperationException) { } }
 
     /// <summary>Makes a session for a player whose Steam ID was just checked. Null when this address has too many.</summary>
-    public Task<Session> CreateSession(ulong steamId, string ip) => Ask(() =>
+    public Task<Session> CreateSession(ulong steamId, string ip, string version) => Ask(() =>
     {
         if (bySteamId.TryGetValue(steamId, out Session old)) End(old, GoneReplaced);
         if (sessions.Values.Count(s => s.Ip == ip) >= settings.SessionsPerIp)
         {
+            players.Write($"{steamId} was refused: too many players from this address");
             warnings.Raise("ip " + ip, $"Address {ip} already has {settings.SessionsPerIp} players, player {steamId} was refused.");
             return null;
         }
@@ -95,6 +98,7 @@ public sealed class Relay : IDisposable
         session.Key = key;
         sessions[id] = session;
         bySteamId[steamId] = session;
+        players.Write($"{steamId} logged in with ZAN {version}");
         return session;
     });
 
@@ -162,6 +166,8 @@ public sealed class Relay : IDisposable
         if (s.Link == link) return;
         double away = s.LostSeconds;
         ILink old = s.Link;
+        players.Write($"{s.SteamId} connected over {link.Name}{(old != null ? $", instead of {old.Name}" : s.WasOnline ? $", was away for {away:0.0} s" : "")}");
+        s.WasOnline = true;
         if (old != null) { links.Remove(old); old.Close(); }
         s.Lanes.ReadConfirmed(r);
         s.Link = link;
@@ -176,9 +182,10 @@ public sealed class Relay : IDisposable
         foreach (Member m in s.Rooms.Values) m.BundledUpTo = 0;
     }
 
-    private void OnLost(ILink link)
+    private void OnLost(ILink link, string why)
     {
         if (!links.Remove(link, out Session s) || s.Link != link) return;
+        players.Write($"{s.SteamId} disconnected from {link.Name}: {why}");
         s.Link = null;
         s.LostAt = Environment.TickCount64;
     }
@@ -189,6 +196,7 @@ public sealed class Relay : IDisposable
         foreach (Member m in s.Rooms.Values.ToArray()) Remove(m);
         LeaveLobby(s);
         s.Ended = true;
+        players.Write($"{s.SteamId} is gone: {reason switch { GoneReplaced => "the same account logged in again", GoneKicked => "removed from the relay", _ => "away for too long or too far behind" }}");
         if (s.Link != null)
         {
             ILink link = s.Link;
@@ -252,6 +260,7 @@ public sealed class Relay : IDisposable
         long now = Environment.TickCount64;
         if (now - s.LastNotice < 1000) return;
         s.LastNotice = now;
+        players.Write($"{s.SteamId}{mod} went over a limit: {why}");
         s.Send(0, new ZanWriter().Byte((byte)Op.Dropped).String(m?.Mod.Record.Id).String(why));
     }
 
@@ -273,6 +282,7 @@ public sealed class Relay : IDisposable
         string problem = Check(s, open, hash);
         s.Mods.Remove(slot);
         if (problem == null) s.Mods[slot] = open;
+        players.Write($"{s.SteamId} uses {open.ClaimedId} {open.Version}{(problem == null ? "" : ", refused: " + problem)}{(string.IsNullOrEmpty(open.Key) ? " (no key set)" : "")}");
         AnswerMod(s, slot, open, problem);
     }
 
@@ -332,6 +342,7 @@ public sealed class Relay : IDisposable
             foreach (Member m in s.Rooms.Values.ToArray()) Remove(m);
             LeaveLobby(s);
             s.LobbyId = lobbyId;
+            players.Write($"{s.SteamId} {(lobbyId == "" ? "left the lobby" : $"is in lobby {lobbyId}, sees {host} as its host")}");
             if (lobbyId == "") return;
             if (!lobbies.TryGetValue(lobbyId, out Lobby joined)) lobbies[lobbyId] = joined = new Lobby();
             joined.Sessions.Add(s);
@@ -360,6 +371,7 @@ public sealed class Relay : IDisposable
         var winners = votes.Where(v => v.count == most).ToList();
         if (winners.Any(v => v.host == lobby.Host)) return;
         lobby.Host = winners[0].host;
+        players.Write($"Lobby {lobbyId}: host is {lobby.Host}");
         foreach (Room room in lobby.Rooms.ToArray()) if (room.HostMode == ZanHostMode.GameHost) SetHost(room, room.Members.Find(m => m.SteamId == lobby.Host));
     }
 
@@ -368,6 +380,7 @@ public sealed class Relay : IDisposable
         if (room.Host == host) return;
         bool wasPaused = room.IsPaused;
         room.Host = host;
+        players.Write($"{Describe(room)}: host is {host?.SteamId.ToString() ?? "nobody"}{(room.IsPaused ? ", paused" : "")}");
         if (room.IsPaused && !wasPaused) room.PausedAt = Environment.TickCount64;
         if (host != null) foreach (Member other in room.Members) if (other != host) Introduce(other, host);
         foreach (Member m in room.Members)
@@ -379,8 +392,13 @@ public sealed class Relay : IDisposable
 
     // ---- Rooms ----
 
-    private static void Refuse(Session s, ushort handle, ZanCloseReason reason = ZanCloseReason.Refused, string why = "The relay refused the room.") =>
+    private static string Describe(Room room) => $"{room.Key.mod}{(room.Key.name == "" ? "" : $" \"{room.Key.name}\"")} in {room.Key.lobby}";
+
+    private void Refuse(Session s, ushort handle, ZanCloseReason reason = ZanCloseReason.Refused, string why = "The relay refused the room.")
+    {
+        players.Write($"{s.SteamId} can't be in a room: {reason}, {why}");
         s.Send(Wire.RoomLane(handle), new ZanWriter().Byte((byte)Op.RoomClosed).UShort(handle).Byte((byte)reason).String(why));
+    }
 
     private void OnJoinRoom(Session s, ZanReader r)
     {
@@ -424,6 +442,7 @@ public sealed class Relay : IDisposable
             .ULong(room.Host?.SteamId ?? 0).Bool(room.IsPaused).Packed((uint)room.State.Count);
         foreach (var (k, v) in room.State) w.String(k).Bytes(v);
         member.Send(w);
+        players.Write($"{s.SteamId} joined {Describe(room)}, {room.Members.Count} players, host {room.Host?.SteamId.ToString() ?? "nobody"}");
         SendCount(room, member);
 
         bool takesOver = room.Restored && member.WasHost && room.Host is { WasHost: false } && Environment.TickCount64 - room.CreatedAt < 60_000;
@@ -454,6 +473,7 @@ public sealed class Relay : IDisposable
         Room room = member.Room;
         if (!room.Members.Remove(member)) return;
         member.Session.Rooms.Remove(member.Handle);
+        players.Write($"{member.SteamId} left {Describe(room)}, {room.Members.Count} players remain. Sent {member.Updates} position-like updates{(member.Updates == 0 ? "" : $", the last {(Now - member.LastUpdate) / 1000.0:0.0} s ago")}");
         if (tell != null) Refuse(member.Session, member.Handle, tell.Value, why);
         foreach (Member m in room.Members)
         {
@@ -475,6 +495,7 @@ public sealed class Relay : IDisposable
             m.Session.Rooms.Remove(m.Handle);
             Refuse(m.Session, m.Handle, reason, why);
         }
+        players.Write($"{Describe(room)} closed: {why}");
         room.Members.Clear();
         Forget(room);
     }
@@ -596,6 +617,8 @@ public sealed class Relay : IDisposable
         else from.Latest[stream] = value = new LatestValue();
         value.Number = number; value.Data = data; value.Target = target; value.ReceivedAt = Now;
         value.SendTick = tick + 1; value.Repeats = 0;
+        from.LastUpdate = value.ReceivedAt;
+        if (from.Updates++ == 0) players.Write($"{from.SteamId} sent the first position-like update to {Describe(from.Room)}");
     }
 
     private void SendBundles()
@@ -638,13 +661,14 @@ public sealed class Relay : IDisposable
 
     private void EverySecond()
     {
+        players.Flush();
         if (store.Reload(p => log.LogError("{Problem}", p))) ApplyStore();
         long now = Environment.TickCount64;
         foreach (Session s in sessions.Values)
         {
             if (s.Ended) continue;
             // UDP notices a dead connection itself. A game that is busy loading may be silent for a while.
-            if (s.Link is { IsSlow: true } && now - s.HeardAt > 60_000) { ILink silent = s.Link; OnLost(silent); silent.Close(); }
+            if (s.Link is { IsSlow: true } && now - s.HeardAt > 60_000) { ILink silent = s.Link; OnLost(silent, "silent for a minute"); silent.Close(); }
             if (s.Lanes.KeptBytes > 4_000_000 || s.LostSeconds > settings.ForgetAfterSeconds) { End(s, GoneUnknown); continue; }
             if (s.LostSeconds > settings.LostAfterSeconds)
             {
@@ -734,6 +758,8 @@ public sealed class Relay : IDisposable
         stopping = true;
         inbox.CompleteAdding();
         thread.Join(2000);
+        players.Write("The relay stopped");
+        players.Dispose();
         foreach (Session s in sessions.Values) s.Link?.Close();
     }
 }

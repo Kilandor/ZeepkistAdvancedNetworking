@@ -9,6 +9,11 @@ namespace ZAN.Client
     {
         private sealed class Outgoing { public byte[] Frame; public long SentAt; public int Repeats; public ushort Number; }
 
+        /// <summary>The latest values of one player on one stream, for the log.</summary>
+        private sealed class Flow { public long LastAt; public int Count, Gaps; public bool Quiet; }
+
+        private const int QuietAfterMs = 3000, GapsLogged = 20;
+
         /// <summary>What a room looked like before the relay lost it, so it can be put back.</summary>
         private sealed class Backup { public Dictionary<string, byte[]> State; public byte[] Listing; public Dictionary<ulong, uint> Groups; public bool WasHost; public long Until; }
 
@@ -24,6 +29,7 @@ namespace ZAN.Client
         private readonly Dictionary<string, byte[]> state = new Dictionary<string, byte[]>();
         private readonly Dictionary<byte, Outgoing> outgoing = new Dictionary<byte, Outgoing>();
         private readonly Dictionary<(byte player, byte stream), ushort> newest = new Dictionary<(byte, byte), ushort>();
+        private readonly Dictionary<(ulong player, byte stream), Flow> flows = new Dictionary<(ulong, byte), Flow>();
         private byte[] listing;
         private Backup backup;
 
@@ -63,6 +69,17 @@ namespace ZAN.Client
 
         private ZanWriter Start(Op op) => new ZanWriter().Byte((byte)op).UShort(Handle);
         private void Send(ZanWriter message) => mod.Core.SendReliable(Wire.RoomLane(Handle), message, mod.Id);
+
+        private void Log(string text) => mod.Core.Options.Detail($"{mod.Id}{(Name == "" ? "" : $" \"{Name}\"")}: {text}");
+
+        private void LogFlowEnds(ulong player = 0)
+        {
+            foreach (var pair in flows.Where(f => player == 0 || f.Key.player == player).ToArray())
+            {
+                Log($"got {pair.Value.Count} updates from {pair.Key.player} on stream {pair.Key.stream}, the last one {(ZanCore.Now - pair.Value.LastAt) / 1000.0:0.0} s ago");
+                flows.Remove(pair.Key);
+            }
+        }
 
         // ---- Joining and leaving ----
 
@@ -106,6 +123,7 @@ namespace ZAN.Client
 
         private void Clear()
         {
+            LogFlowEnds();
             players.Clear(); announced.Clear(); groups.Clear(); state.Clear(); outgoing.Clear(); newest.Clear();
             listing = null;
             PlayerCount = 0;
@@ -115,6 +133,7 @@ namespace ZAN.Client
 
         private void Finish(ZanCloseReason reason, bool forGood)
         {
+            if (State == ZanRoomState.Joined || reason != ZanCloseReason.LeftLobby) Log("out of the room: " + reason);
             Clear();
             State = forGood ? ZanRoomState.Closed : ZanRoomState.Waiting;
             if (forGood) mod.Rooms.Remove(this);
@@ -141,12 +160,14 @@ namespace ZAN.Client
                 case Op.RoomClosed: OnClosed((ZanCloseReason)r.Byte(), r.String()); break;
                 case Op.Count:
                     PlayerCount = (int)r.Packed();
+                    Log($"{PlayerCount} players in the room");
                     mod.Raise(PlayerCountChanged);
                     break;
                 case Op.Player:
                     byte index = r.Byte();
                     ulong id = r.ULong();
                     players[index] = id;
+                    Log($"player {id} is here");
                     foreach (var key in newest.Keys.Where(k => k.player == index).ToArray()) newest.Remove(key);
                     Announce(id);
                     break;
@@ -154,6 +175,8 @@ namespace ZAN.Client
                     if (!players.TryGetValue(r.Byte(), out ulong gone)) break;
                     foreach (byte i in players.Where(p => p.Value == gone).Select(p => p.Key).ToArray()) players.Remove(i);
                     groups.Remove(gone);
+                    Log($"player {gone} left");
+                    LogFlowEnds(gone);
                     if (announced.Remove(gone)) mod.Raise(PlayerLeft, gone);
                     break;
                 case Op.Host: OnHost(r.ULong(), r.Bool()); break;
@@ -183,6 +206,7 @@ namespace ZAN.Client
             state.Clear();
             for (uint left = r.Packed(); left > 0; left--) state[r.String()] = r.Bytes();
             State = ZanRoomState.Joined;
+            Log($"joined the room, {PlayerCount} players, host {HostSteamId}{(IsHost ? " (me)" : "")}{(IsPaused ? ", paused" : "")}");
             if (hostMode != options.HostMode) mod.Core.Options.Warn($"{mod.Id}: room \"{Name}\" was opened with host mode {hostMode}, not {options.HostMode}. Another version of the mod probably started it.");
             if (backup != null && created && (hostMode == ZanHostMode.None || IsHost)) Restore();
             mod.Raise(Joined);
@@ -214,6 +238,7 @@ namespace ZAN.Client
             bool changed = host != HostSteamId, wasPaused = IsPaused;
             HostSteamId = host;
             IsPaused = paused;
+            Log($"host is {(host == 0 ? "nobody" : host.ToString())}{(IsHost ? " (me)" : "")}{(paused ? ", paused" : "")}");
             if (IsHost && changed && backup != null) Restore();
             if (changed) mod.Raise(HostChanged);
             if (paused && !wasPaused) mod.Raise(Paused);
@@ -254,14 +279,35 @@ namespace ZAN.Client
                 if (!players.TryGetValue(player, out ulong sender)) continue; // the introduction is still on its way
                 if (newest.TryGetValue((player, stream), out ushort last) && (short)(number - last) <= 0) continue;
                 newest[(player, stream)] = number;
+                Follow(sender, stream);
                 mod.Raise(LatestReceived, new ZanMessage { SenderSteamId = sender, Type = stream, ServerTime = time - age, Data = data });
             }
+        }
+
+        private void Follow(ulong sender, byte stream)
+        {
+            long now = ZanCore.Now;
+            if (!flows.TryGetValue((sender, stream), out Flow flow))
+            {
+                flows[(sender, stream)] = flow = new Flow();
+                Log($"first update from {sender} on stream {stream}");
+            }
+            else if (flow.Quiet && flow.Gaps <= GapsLogged) Log($"updates from {sender} on stream {stream} are back after {(now - flow.LastAt) / 1000.0:0.0} s");
+            flow.Quiet = false;
+            flow.LastAt = now;
+            flow.Count++;
         }
 
         public void Tick(long now)
         {
             if (backup != null && now > backup.Until) backup = null;
             if (State != ZanRoomState.Joined) return;
+            foreach (var pair in flows)
+            {
+                if (pair.Value.Quiet || now - pair.Value.LastAt < QuietAfterMs) continue;
+                pair.Value.Quiet = true;
+                if (++pair.Value.Gaps <= GapsLogged) Log($"no updates from {pair.Key.player} on stream {pair.Key.stream} for {QuietAfterMs / 1000} s{(pair.Value.Gaps == GapsLogged ? ", more gaps are not logged" : "")}");
+            }
             // The last value before a pause may have been lost, so it goes out twice more.
             foreach (Outgoing o in outgoing.Values)
             {

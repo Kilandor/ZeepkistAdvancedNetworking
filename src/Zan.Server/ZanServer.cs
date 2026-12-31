@@ -18,6 +18,7 @@ public sealed class ZanServer : IAsyncDisposable
     private readonly Store store;
     private readonly SteamCheck steam;
     private readonly Warnings warnings;
+    private readonly PlayerLog players;
     private readonly ConcurrentDictionary<string, (long minute, int count)> joins = new();
     private readonly SemaphoreSlim steamCalls = new(20);
 
@@ -44,7 +45,8 @@ public sealed class ZanServer : IAsyncDisposable
         warnings = new Warnings(settings.DataFolder, log);
         steam = new SteamCheck(settings, testLogins, log);
         if (!steam.HasKey && !testLogins) log.LogError("ZAN_STEAM_KEY is not set, so nobody can join.");
-        relay = new Relay(settings, store, warnings, new KnownFiles(settings.DataFolder), log);
+        players = new PlayerLog(settings.DataFolder, settings.LogDays, log);
+        relay = new Relay(settings, store, warnings, new KnownFiles(settings.DataFolder), players, log);
         try { udp = new UdpServer(relay, relay.FindSession, settings, log); }
         catch { relay.Dispose(); throw; }
 
@@ -85,11 +87,17 @@ public sealed class ZanServer : IAsyncDisposable
         using var body = new MemoryStream();
         await c.Request.Body.CopyToAsync(body, c.RequestAborted);
         byte[] ticket;
+        string version;
         try
         {
             var r = new ZanReader(body.ToArray());
-            if (r.UShort() != Wire.Version) return Answer(JoinResult.UpdateNeeded, "This version of ZAN no longer works online. Please update Zeepkist Advanced Networking.");
-            r.String(); // version of the ZAN mod, for later use
+            int protocol = r.UShort();
+            if (protocol != Wire.Version)
+            {
+                players.Write($"A login was refused: it uses protocol {protocol}, not {Wire.Version}");
+                return Answer(JoinResult.UpdateNeeded, "This version of ZAN no longer works online. Please update Zeepkist Advanced Networking.");
+            }
+            version = r.String();
             ticket = r.Bytes();
         }
         catch (InvalidDataException) { return Answer(JoinResult.BadRequest, "The request can't be read."); }
@@ -99,11 +107,16 @@ public sealed class ZanServer : IAsyncDisposable
         ulong steamId;
         try { (answer, steamId) = await steam.Check(ticket, c.Items["local"] is true); }
         finally { steamCalls.Release(); }
+        if (answer != SteamAnswer.Ok) players.Write($"A login with ZAN {version} was refused: Steam check says {answer}");
         if (answer == SteamAnswer.Unavailable) return Answer(JoinResult.TryLater, "Steam logins can't be checked right now.");
         if (answer == SteamAnswer.Refused) return Answer(JoinResult.SteamRefused, "Steam didn't accept the login.");
-        if (store.FindBan(steamId) is { } ban) return Answer(JoinResult.Banned, "You are banned from this relay." + (string.IsNullOrEmpty(ban.Reason) ? "" : " Reason: " + ban.Reason));
+        if (store.FindBan(steamId) is { } ban)
+        {
+            players.Write($"{steamId} was refused: banned");
+            return Answer(JoinResult.Banned, "You are banned from this relay." + (string.IsNullOrEmpty(ban.Reason) ? "" : " Reason: " + ban.Reason));
+        }
 
-        Session session = await relay.CreateSession(steamId, ip);
+        Session session = await relay.CreateSession(steamId, ip, version);
         if (session == null) return Answer(JoinResult.TooMany, "Too many players from this address.");
         int port = settings.PublicUdpPort > 0 ? settings.PublicUdpPort : udp.Port;
         return Results.Bytes(new ZanWriter(128).Byte((byte)JoinResult.Ok).String(null).ULong(session.Id).ULong(steamId)

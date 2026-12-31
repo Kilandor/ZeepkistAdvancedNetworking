@@ -48,6 +48,43 @@ public class RelayTests
     }
 
     [Fact]
+    public async Task LogsTellWhatHappened()
+    {
+        await using World w = await World.Start();
+        Directory.CreateDirectory(Path.Combine(w.Settings.DataFolder, "logs"));
+        Player a = w.Add(1).Join(ZanHostMode.AnyPlayer), b = w.Add(2).Join(), c = w.Add(3, key: "", version: "1.0\nfake line").Join();
+        await w.Together(a, b);
+        b.Room.SendLatest(1, B("pos"));
+        await w.Until(() => a.Latest.Count == 1, "position");
+        await w.For(3.5);
+        b.Room.SendLatest(1, B("pos"));
+        await w.Until(() => a.Latest.Count == 2, "position after a pause");
+        b.Core.SetLobby(null, 0);
+        await w.Until(() => a.Room.PlayerCount == 1, "left");
+        string client = string.Join("\n", a.Log), server = await w.PlayerLog();
+        foreach (string line in new[] { "Online over UDP", "player 2 is here", "first update from 2 on stream 1", "no updates from 2 on stream 1 for 3 s", "are back after", "player 2 left", "got 2 updates from 2" })
+            Assert.Contains(line, client);
+        foreach (string line in new[] { "1 connected over UDP", "2 joined test.mod in lobby-1, 2 players, host 1", "2 sent the first position-like update", "2 left test.mod in lobby-1, 1 players remain. Sent 2",
+            "3 uses test.mod 1.0 fake line, refused: This key doesn't exist. (no key set)" })
+            Assert.Contains(line, server);
+        Assert.DoesNotContain("127.0.0.1", server);
+        Assert.Contains(c.Log, l => l.Contains("doesn't exist"));
+    }
+
+    [Fact]
+    public void OldPlayerLogsAreDeleted()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "zan-tests", Guid.NewGuid().ToString("N")), logs = Path.Combine(folder, "logs");
+        Directory.CreateDirectory(logs);
+        string File(int daysAgo) => Path.Combine(logs, $"players-{DateTime.UtcNow.AddDays(-daysAgo):yyyy-MM-dd}.log");
+        foreach (int days in new[] { 6, 7, 30 }) System.IO.File.WriteAllText(File(days), "x");
+        using (var log = new PlayerLog(folder, 7, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance)) log.Write("hello");
+        Assert.True(System.IO.File.Exists(File(0)) && System.IO.File.Exists(File(6)));
+        Assert.False(System.IO.File.Exists(File(7)) || System.IO.File.Exists(File(30)));
+        Directory.Delete(folder, true);
+    }
+
+    [Fact]
     public async Task RoomsOfOtherLobbiesModsAndNamesStayApart()
     {
         await using World w = await World.Start();

@@ -78,6 +78,13 @@ public sealed class World : IAsyncDisposable
 
     public async Task For(double seconds) { var clock = Stopwatch.StartNew(); while (clock.Elapsed.TotalSeconds < seconds) { Pump(); await Task.Delay(5); } }
 
+    /// <summary>The server's own log of players, up to now.</summary>
+    public async Task<string> PlayerLog()
+    {
+        await For(1.3);
+        return string.Join("\n", Directory.GetFiles(Path.Combine(Settings.DataFolder, "logs")).Select(File.ReadAllText));
+    }
+
     public async Task Together(params Player[] players) => await Until(() => players.All(p => p.Room.State == ZanRoomState.Joined && p.Room.PlayerCount == players.Length), "everyone in the room");
 
     public async ValueTask DisposeAsync() { try { await Stop(); } finally { Xunit.Assert.Equal(0, Server.Errors); } }
@@ -107,7 +114,7 @@ public sealed class Player
         SteamId = steamId;
         Core = new ZanCore(new ClientOptions
         {
-            Server = url, OnlyWebSocket = onlyWebSocket, Info = Log.Add, Warn = Log.Add,
+            Server = url, OnlyWebSocket = onlyWebSocket, Info = Log.Add, Warn = Log.Add, Detail = Log.Add,
             GetTicket = () => Task.FromResult((System.Text.Encoding.ASCII.GetBytes("test:" + steamId), (IDisposable)null)),
             Identify = _ => (id, version, hash), JoinLobby = l => { AskedLobby = l; return true; }
         });
