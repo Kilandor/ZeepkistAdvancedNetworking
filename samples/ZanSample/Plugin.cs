@@ -9,7 +9,7 @@ namespace ZanSample
     /// A small ZAN mod: every player counts with a key, the lobby's host keeps the total, and late joiners see it at once.
     /// Plugin.Cars.cs shows the other players' cars in realtime.
     /// </summary>
-    [BepInPlugin("com.kilandor.zansample", "ZanSample", "0.2.0")]
+    [BepInPlugin("com.kilandor.zansample", "ZanSample", "0.2.1")]
     [BepInDependency("com.kilandor.zan")]
     [BepInDependency("DevLauncher", BepInDependency.DependencyFlags.SoftDependency)]
     public partial class Plugin : BaseUnityPlugin
@@ -19,13 +19,16 @@ namespace ZanSample
 
         private IZanMod zan;
         private IZanRoom room;
-        private ConfigEntry<KeyboardShortcut> countKey;
+        private ConfigEntry<bool> showBox;
+        private ConfigEntry<KeyCode> countKey, boxKey;
 
         private void Awake()
         {
             // The key comes from the config here because this is a sample. A real mod has its key in the code.
             ConfigEntry<string> key = Config.Bind("General", "Key", "", "The key you were given for this mod.");
-            countKey = Config.Bind("General", "Count key", new KeyboardShortcut(KeyCode.F8), "Adds one to the total everyone sees.");
+            countKey = Config.Bind("General", "Count key", KeyCode.F8, "Adds one to the total everyone sees.");
+            showBox = Config.Bind("General", "Show box", false, "Shows the box with the total and the other players' cars at the top of the screen.");
+            boxKey = Config.Bind("General", "Box key", KeyCode.Pause, "Shows or hides the box.");
             zan = Zan.Register(this, key.Value);
             zan.StatusChanged += () => Logger.LogInfo($"ZAN says: {zan.Status} {zan.StatusMessage}");
 
@@ -47,15 +50,20 @@ namespace ZanSample
 
         private void Update()
         {
-            // Only the key itself: KeyboardShortcut.IsDown says no while another key is held, such as the one to steer.
-            if (Input.GetKeyDown(realtimeKey.Value.MainKey)) realtime.Value = !realtime.Value;
+            if (Input.GetKeyDown(boxKey.Value)) showBox.Value = !showBox.Value;
+            if (Input.GetKeyDown(realtimeKey.Value))
+            {
+                realtime.Value = !realtime.Value;
+                PlayerManager.Instance.messenger.Log("Realtime cars: " + (realtime.Value ? "on" : "off"), 2);
+            }
             if (room.State != ZanRoomState.Joined || room.IsPaused) return;
-            if (Input.GetKeyDown(countKey.Value.MainKey)) Count(1);
+            if (Input.GetKeyDown(countKey.Value)) Count(1);
             SendCar();
         }
 
         private void OnGUI()
         {
+            if (!showBox.Value) return;
             string text = room.State != ZanRoomState.Joined ? "Not in a room" : room.IsPaused ? "Waiting for the lobby's host to have this mod"
                 : $"Total {Total} ({countKey.Value} adds one), {room.PlayerCount} players, " + (room.IsHost ? "you are host" : "host " + room.HostSteamId);
             text = "ZAN sample. " + text + DescribeCars();

@@ -18,14 +18,14 @@ namespace ZanSample
         private readonly Dictionary<ulong, OtherCar> cars = new Dictionary<ulong, OtherCar>();
         private ConfigEntry<bool> realtime;
         private ConfigEntry<int> smoothing;
-        private ConfigEntry<KeyboardShortcut> realtimeKey;
+        private ConfigEntry<KeyCode> realtimeKey;
         private float nextSend;
 
         private void SetupCars()
         {
             instance = this;
             realtime = Config.Bind("Cars", "Realtime", true, "Shows other players with this mod where they are now. Off shows the game's normal ghosts, which are behind.");
-            realtimeKey = Config.Bind("Cars", "Realtime key", new KeyboardShortcut(KeyCode.F9), "Switches between realtime and the game's normal ghosts.");
+            realtimeKey = Config.Bind("Cars", "Realtime key", KeyCode.F9, "Switches between realtime and the game's normal ghosts.");
             smoothing = Config.Bind("Cars", "Smoothing", 100, new ConfigDescription("Milliseconds that other cars are shown late to move smoothly. Lower is closer to realtime, but can shake.", new AcceptableValueRange<int>(0, 500)));
             room.LatestReceived += OnCar;
             room.PlayerLeft += player => cars.Remove(player);

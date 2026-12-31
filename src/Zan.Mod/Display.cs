@@ -21,7 +21,7 @@ namespace ZAN.Mod
         private readonly ZanCore core;
         private readonly ConfigEntry<bool> ping, stats;
         private readonly ConfigEntry<Corner> corner;
-        private readonly ConfigEntry<KeyboardShortcut> key;
+        private readonly ConfigEntry<KeyCode> pingKey, statsKey;
         private GUIStyle left, right;
         private float y, x;
 
@@ -31,10 +31,16 @@ namespace ZAN.Mod
             ping = config.Bind("2. Display", "Show ping", false, "Shows your ping to the ZAN relay on screen.");
             stats = config.Bind("2. Display", "Show network stats", false, "Shows a window with connection details and a graph of the last minute.");
             corner = config.Bind("2. Display", "Position", Corner.TopLeft, "Where the ping and the network stats show.");
-            key = config.Bind("2. Display", "Network stats key", KeyboardShortcut.Empty, "Key that shows or hides the network stats.");
+            // KeyCode, because the game's mod settings menu can't change a KeyboardShortcut.
+            pingKey = config.Bind("2. Display", "Ping key", KeyCode.ScrollLock, "Key that shows or hides your ping.");
+            statsKey = config.Bind("2. Display", "Network stats key", KeyCode.PageUp, "Key that shows or hides the network stats.");
         }
 
-        public void Update() { if (key.Value.MainKey != KeyCode.None && key.Value.IsDown()) stats.Value = !stats.Value; }
+        public void Update()
+        {
+            if (Input.GetKeyDown(pingKey.Value)) ping.Value = !ping.Value;
+            if (Input.GetKeyDown(statsKey.Value)) stats.Value = !stats.Value;
+        }
 
         public void Draw()
         {

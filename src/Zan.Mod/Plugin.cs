@@ -17,7 +17,7 @@ namespace ZAN.Mod
     [BepInPlugin(Id, "ZeepkistAdvancedNetworking", Version)]
     public sealed class Plugin : BaseUnityPlugin
     {
-        public const string Id = "com.kilandor.zan", Version = "0.1.0";
+        public const string Id = "com.kilandor.zan", Version = "0.1.1";
 
         private ZanCore core;
         private ConfigEntry<bool> on;
