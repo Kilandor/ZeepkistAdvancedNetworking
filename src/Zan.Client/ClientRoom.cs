@@ -227,6 +227,8 @@ namespace ZAN.Client
             IsPaused = r.Bool();
             state.Clear();
             for (uint left = r.Packed(); left > 0; left--) state[r.String()] = r.Bytes();
+            // Older relays don't send which keys were taken out.
+            if (r.Remaining > 0) for (uint left = r.Packed(); left > 0; left--) Forget(r.String());
             State = ZanRoomState.Joined;
             Log($"joined the room, {PlayerCount} players, host {HostSteamId}{(IsHost ? " (me)" : "")}{(IsPaused ? ", paused" : "")}");
             if (hostMode != options.HostMode) mod.Core.Options.Warn($"{mod.Id}: room \"{Name}\" was opened with host mode {hostMode}, not {options.HostMode}. Another version of the mod probably started it.");

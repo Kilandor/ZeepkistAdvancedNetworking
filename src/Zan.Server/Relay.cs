@@ -449,6 +449,8 @@ public sealed partial class Relay : IDisposable
         var w = member.Start(Op.RoomJoined).Byte(member.Index).Byte((byte)room.HostMode).Bool(created).Packed((uint)room.Members.Count)
             .ULong(room.Host?.SteamId ?? 0).Bool(room.IsPaused).Packed((uint)room.State.Count);
         foreach (var (k, v) in room.State) w.String(k).Bytes(v);
+        w.Packed((uint)room.Deleted.Count);
+        foreach (string k in room.Deleted) w.String(k);
         member.Send(w);
         players.Write($"{s.SteamId} joined {Describe(room)}, {room.Members.Count} players, host {room.Host?.SteamId.ToString() ?? "nobody"}");
         SendCount(room, member);
@@ -562,18 +564,18 @@ public sealed partial class Relay : IDisposable
         byte[] data = r.Bytes();
         if (!room.Controls(from) || string.IsNullOrEmpty(key) || key.Length > 64) return;
         bool restoring = r.Remaining > 0 && r.Bool(); // older versions of the mod don't send this
-        if (restoring && (room.State.ContainsKey(key) || room.Deleted.Contains(key)))
-        {
-            // Someone else was faster, and may have changed it since.
-            from.Send(from.Start(Op.State).String(key).Bytes(room.State.GetValueOrDefault(key)));
-            return;
-        }
         int before = room.State.TryGetValue(key, out byte[] old) ? old.Length + key.Length : 0;
         int after = data == null ? 0 : data.Length + key.Length;
-        if (room.StateBytes - before + after > room.Limits.StateBytes || (before == 0 && room.State.Count >= 1000)) return;
+        bool full = data != null && (room.StateBytes - before + after > room.Limits.StateBytes || (before == 0 && room.State.Count >= 1000));
+        // Someone else may have been faster with restoring it, and may have changed it since.
+        if (full || (restoring && (before != 0 || room.Deleted.Contains(key))))
+        {
+            if (restoring) from.Send(from.Start(Op.State).String(key).Bytes(old));
+            return;
+        }
         room.StateBytes += after - before;
-        if (data != null) room.State[key] = data;
-        else if (room.State.Remove(key) && room.Restored && room.Deleted.Count < 1000) room.Deleted.Add(key);
+        if (data != null) { room.State[key] = data; room.Deleted.Remove(key); }
+        else { room.State.Remove(key); if (room.Deleted.Count < 1000) room.Deleted.Add(key); }
         // The sender hears it back too, so everyone sees changes in the same order.
         foreach (Member m in room.Members) m.Send(m.Start(Op.State).String(key).Bytes(data));
     }

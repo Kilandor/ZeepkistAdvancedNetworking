@@ -362,6 +362,8 @@ public class RelayTests
         await w.For(0.3);
         b.Room.SetState("x", null); b.Room.SetState("y", B("new")); b.Room.SetListing(B("new"));
         await w.Until(() => b.Room.StateKeys.Count == 2 && b.Room.GetState("y").Length == 3 && b.Room.GetState("y")[0] == (byte)'n', "changed");
+        bool sawDeleted = false;
+        a.Room.HostChanged += () => sawDeleted |= a.Room.GetState("x") != null;
         w.Players.Add(a);
         await w.Until(() => a.Room.IsHost && a.Events.Count(e => e == "joined") == 2, "the host is back", 40);
         await w.For(0.5);
@@ -370,9 +372,27 @@ public class RelayTests
             Assert.Equal(["y", "z"], p.Room.StateKeys.Order());
             Assert.Equal(B("new"), p.Room.GetState("y"));
         }
+        Assert.False(sawDeleted);
         var list = b.Mod.GetListingsAsync();
         await w.Until(() => list.IsCompleted, "listings");
         Assert.Equal(B("new"), Assert.Single(await list).Data);
+    }
+
+    [Fact]
+    public async Task ARestoredKeyThatNoLongerFitsDisappearsAgain()
+    {
+        await using World w = await World.Start(s => { s.ApprovedLimits.MessagesPerSecond = 400; s.JoinsPerMinutePerIp = 1000; });
+        Player a = w.Add(1).Join(ZanHostMode.AnyPlayer);
+        await w.Until(() => a.Room.IsHost, "host");
+        int next = 0;
+        await w.Until(() => { while (next < 1000 && a.Room.SetState("k" + next.ToString("000"), B("v")) == ZanSendResult.Sent) next++; return a.Room.StateKeys.Count == 1000; }, "all set", 20);
+        a.Room.Joined += () => a.Room.SetState("extra", B("v"));
+        await w.RestartServer();
+        await w.Until(() => a.Events.Count(e => e == "joined") == 2, "rejoined", 40);
+        Player b = w.Add(2).Join(ZanHostMode.AnyPlayer);
+        await w.Until(() => b.Room.GetState("extra") != null && b.Room.StateKeys.Count == 1000 && a.Room.StateKeys.Count == 1000, "both agree", 40);
+        await w.For(0.5);
+        Assert.Equal(b.Room.StateKeys.Order(), a.Room.StateKeys.Order());
     }
 
     [Fact]
