@@ -82,7 +82,7 @@ public sealed partial class Relay : IDisposable
     public Task<Session> CreateSession(ulong steamId, string ip, string version) => Ask(() =>
     {
         if (bySteamId.TryGetValue(steamId, out Session old)) End(old, GoneReplaced);
-        if (sessions.Values.Count(s => s.Ip == ip) >= settings.SessionsPerIp)
+        if (sessions.Values.Count(s => !s.Ended && s.Ip == ip) >= settings.SessionsPerIp)
         {
             players.Write($"{steamId} was refused: too many players from this address");
             warnings.Raise("ip " + ip, $"Address {ip} already has {settings.SessionsPerIp} players, player {steamId} was refused.");

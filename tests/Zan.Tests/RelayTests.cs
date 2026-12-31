@@ -574,6 +574,16 @@ public class RelayTests
     }
 
     [Fact]
+    public async Task StartingTheGameAgainDoesNotCountTwice()
+    {
+        await using World w = await World.Start(s => s.SessionsPerIp = 1);
+        Player before = w.Add(1).Join();
+        await w.Until(() => before.Room.State == ZanRoomState.Joined, "joined");
+        Player again = w.Add(1).Join();
+        await w.Until(() => again.Room.State == ZanRoomState.Joined, "joined again", 1.5);
+    }
+
+    [Fact]
     public async Task StrangersGetNoAnswer()
     {
         await using World w = await World.Start();
