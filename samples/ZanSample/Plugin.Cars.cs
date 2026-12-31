@@ -95,17 +95,14 @@ namespace ZanSample
                 return instance != null && ghost.player != null && ghost.player != ZeepkistNetwork.LocalPlayer && instance.cars.TryGetValue(ghost.player.SteamID, out car);
             }
 
-            private static void Prefix(NetworkedZeepkistGhost __instance)
+            private static void Prefix(NetworkedZeepkistGhost __instance, out OtherCar __state)
             {
-                if (Find(__instance, out OtherCar car) && car.Ghost == __instance) car.GiveBack();
+                if (!Find(__instance, out __state)) return;
+                bool show = instance.TryGetPose(__state, out CarPose pose) && instance.realtime.Value;
+                __state.BeforeUpdate(__instance, show ? pose : (CarPose?)null);
             }
 
-            private static void Postfix(NetworkedZeepkistGhost __instance)
-            {
-                if (!Find(__instance, out OtherCar car)) return;
-                car.Remember(__instance);
-                if (instance.realtime.Value && instance.TryGetPose(car, out CarPose pose)) car.Show(pose);
-            }
+            private static void Postfix(OtherCar __state) => __state?.AfterUpdate();
         }
     }
 }

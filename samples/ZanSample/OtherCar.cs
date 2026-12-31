@@ -1,7 +1,8 @@
 using System.Collections.Generic;
-
+using HarmonyLib;
 using UnityEngine;
 using ZAN;
+using ZeepkistNetworking;
 
 namespace ZanSample
 {
@@ -53,23 +54,48 @@ namespace ZanSample
         public Vector3 GamePosition;
         private Quaternion gameRotation;
         private bool gameDead, gamePhotoMode, moved;
+        private int waiting;
+        private CarPose? next;
 
-        /// <summary>Remembers how the game has the ghost. Call this right after the game updated it.</summary>
-        public void Remember(NetworkedZeepkistGhost ghost)
+        // Changes of the crashed and photo mode states that the game received and will show a bit later.
+        private static readonly AccessTools.FieldRef<NetworkedZeepkistGhost, GhostRingBuffer<PlayerZeepkistStatePacket>> Changes =
+            AccessTools.FieldRefAccess<NetworkedZeepkistGhost, GhostRingBuffer<PlayerZeepkistStatePacket>>("TrackedStates");
+
+        /// <summary>
+        /// Call this before the game updates the ghost, with the realtime pose if there is one. The game starts by choosing between
+        /// the car and the photo mode model, so it needs the realtime state here. It moves the ghost afterwards, from its own position.
+        /// </summary>
+        public void BeforeUpdate(NetworkedZeepkistGhost ghost, CarPose? pose)
         {
+            if (Ghost == ghost) GiveBack();
             Ghost = ghost;
-            GamePosition = ghost.ghostModel.transform.position;
-            gameRotation = ghost.ghostModel.transform.rotation;
+            next = pose;
             gameDead = ghost.isDead;
             gamePhotoMode = ghost.isPhotoMode;
+            waiting = Changes(ghost).Count;
+            if (pose != null) SetState(pose.Value);
         }
 
-        public void Show(CarPose pose)
+        /// <summary>Call this after the game updated the ghost.</summary>
+        public void AfterUpdate()
         {
+            GamePosition = Ghost.ghostModel.transform.position;
+            gameRotation = Ghost.ghostModel.transform.rotation;
+            if (next == null) return;
+            // The game only sets these when it handles a change. Otherwise they are still the realtime ones.
+            if (Changes(Ghost).Count < waiting)
+            {
+                gameDead = Ghost.isDead;
+                gamePhotoMode = Ghost.isPhotoMode;
+            }
             moved = true;
-            Ghost.ghostModel.transform.SetPositionAndRotation(pose.Position, pose.Rotation);
-            Ghost.cameraManModel.transform.SetPositionAndRotation(pose.Position, pose.Rotation);
-            // The game learns these late too.
+            Ghost.ghostModel.transform.SetPositionAndRotation(next.Value.Position, next.Value.Rotation);
+            Ghost.cameraManModel.transform.SetPositionAndRotation(next.Value.Position, next.Value.Rotation);
+            SetState(next.Value);
+        }
+
+        private void SetState(CarPose pose)
+        {
             Ghost.isDead = pose.Crashed;
             Ghost.isPhotoMode = false;
         }
