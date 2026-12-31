@@ -28,6 +28,8 @@ namespace ZAN.Protocol
         /// <summary>The client knows its server before the first packet arrives.</summary>
         public void Bind(IPEndPoint address, SecureChannel channel) => byAddress[Key(address)] = channel;
         public void Forget(IPEndPoint address) => byAddress.TryRemove(Key(address), out _);
+        /// <summary>Drops the addresses of sessions that are gone. Most are forgotten when they disconnect, but not everyone who sends a packet connects.</summary>
+        public void ForgetEnded() { foreach (var pair in byAddress) if (findSession(pair.Value.SessionId) != pair.Value) byAddress.TryRemove(pair.Key, out _); }
         public SecureChannel Find(IPEndPoint address) => byAddress.TryGetValue(Key(address), out SecureChannel channel) ? channel : null;
 
         public override void ProcessInboundPacket(ref IPEndPoint endPoint, ref byte[] data, ref int length)

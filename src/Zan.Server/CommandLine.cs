@@ -54,32 +54,34 @@ public static class CommandLine
                 if (store.Data.Mods.Count == 0) Console.WriteLine("No mods yet.");
                 foreach (ModRecord m in store.Data.Mods) Show(m);
                 return null;
-            case "mods": return Mods(a, store);
+            case "mods":
+                ModRecord changed = null;
+                if (store.Change(data => Mods(a, data, out changed)) is { } problem) return problem;
+                Show(changed);
+                return null;
             default: Console.WriteLine(Help); return a[0] == "help" ? null : "Unknown command.";
         }
     }
 
-    private static string Mods(string[] a, Store store)
+    private static string Mods(string[] a, StoreData data, out ModRecord mod)
     {
         string id = a[2];
-        ModRecord mod = store.FindMod(id);
+        mod = data.Mods.Find(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase));
         if (a[1] == "add")
         {
             if (mod != null) return "This mod already exists.";
             ulong owner = 0;
             if (a.Length > 4 && !ulong.TryParse(a[4], out owner)) return "That is not a Steam ID.";
             mod = new ModRecord { Id = id, Name = a.Length > 3 ? a[3] : id, Owner = owner, Keys = [Store.NewKey()], Expires = DateTime.UtcNow.AddDays(30) };
-            store.Data.Mods.Add(mod);
+            data.Mods.Add(mod);
         }
         else
         {
             if (mod == null) return "This mod doesn't exist.";
             if (!ModActions.Names.Contains(a[1])) return "Unknown command.\n\n" + Help;
             string first = a.Length > 3 ? a[3] : null, second = a.Length > 4 ? a[4] : null;
-            if (ModActions.Do(mod, a[1], first, second) is { } problem) return problem;
+            return ModActions.Do(mod, a[1], first, second);
         }
-        store.Save();
-        Show(mod);
         return null;
     }
 
@@ -92,12 +94,15 @@ public static class CommandLine
             return null;
         }
         if (!ulong.TryParse(a[2], out ulong id)) return "That is not a Steam ID.";
-        store.Data.Bans.RemoveAll(b => b.SteamId == id);
-        if (a[1] == "add") store.Data.Bans.Add(new BanRecord { SteamId = id, Reason = string.Join(' ', a.Skip(3)) });
-        else if (a[1] != "remove") return "Unknown command.\n\n" + Help;
-        store.Save();
-        Console.WriteLine("Done.");
-        return null;
+        if (a[1] is not ("add" or "remove")) return "Unknown command.\n\n" + Help;
+        string problem = store.Change(data =>
+        {
+            data.Bans.RemoveAll(b => b.SteamId == id);
+            if (a[1] == "add") data.Bans.Add(new BanRecord { SteamId = id, Reason = string.Join(' ', a.Skip(3)) });
+            return null;
+        });
+        if (problem == null) Console.WriteLine("Done.");
+        return problem;
     }
 
     private static void Show(ModRecord m)

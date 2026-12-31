@@ -59,11 +59,11 @@ namespace ZAN.Client
 
         public bool JoinLobby(ZanListing listing) => !string.IsNullOrEmpty(listing?.LobbyId) && Core.Options.JoinLobby(listing.LobbyId);
 
-        public void NewSession() { sent = false; }
+        public void NewSession() { sent = answered = false; }
 
         public void SessionLost()
         {
-            sent = false;
+            NewSession();
             foreach (ListingRequest request in requests) request.Number = 0;
             foreach (ClientRoom room in Rooms.ToArray()) room.SessionLost();
         }
@@ -104,7 +104,7 @@ namespace ZAN.Client
                 };
                 Messages = new Bucket(Limits.MessagesPerSecond);
                 Latest = new Bucket(Limits.LatestPerSecond);
-                Bytes = new Bucket(Limits.BytesPerSecond);
+                Bytes = new Bucket(Limits.BytesPerSecond, atLeast: Math.Max(Limits.StateBytes, Limits.MessageBytes) + 1024);
             }
             else Core.Options.Warn($"{Id} {version} was refused by the relay: {problem}");
             if (Status == before && StatusMessage == messageBefore) return;

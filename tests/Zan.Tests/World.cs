@@ -52,7 +52,12 @@ public sealed class World : IAsyncDisposable
         if (Udp != null) Udp.Target = Server.UdpPort;
     }
 
-    public async Task RestartServer() { await Server.DisposeAsync(); await StartServer(); }
+    public async Task RestartServer()
+    {
+        await Server.DisposeAsync();
+        Xunit.Assert.Equal(0, Server.Errors);
+        await StartServer();
+    }
 
     public Player Add(ulong steamId, string lobby = Lobby, ulong gameHost = 1, bool onlyWebSocket = false, string id = ModId, string version = "1.0.0", string key = null, string hash = "aa")
     {
@@ -78,11 +83,23 @@ public sealed class World : IAsyncDisposable
 
     public async Task For(double seconds) { var clock = Stopwatch.StartNew(); while (clock.Elapsed.TotalSeconds < seconds) { Pump(); await Task.Delay(5); } }
 
-    /// <summary>The server's own log of players, up to now.</summary>
-    public async Task<string> PlayerLog()
+    /// <summary>The server's own log of players, once it has these lines.</summary>
+    public async Task<string> PlayerLog(params string[] lines)
     {
-        await For(1.3);
-        return string.Join("\n", Directory.GetFiles(Path.Combine(Settings.DataFolder, "logs")).Select(File.ReadAllText));
+        string text = "";
+        await Until(() =>
+        {
+            text = string.Join("\n", Directory.GetFiles(Path.Combine(Settings.DataFolder, "logs")).Select(Read));
+            return lines.All(text.Contains);
+        }, "the lines in the server's log");
+        return text;
+    }
+
+    /// <summary>Also while the server writes it.</summary>
+    private static string Read(string file)
+    {
+        using var reader = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        return reader.ReadToEnd();
     }
 
     public async Task Together(params Player[] players) => await Until(() => players.All(p => p.Room.State == ZanRoomState.Joined && p.Room.PlayerCount == players.Length), "everyone in the room");

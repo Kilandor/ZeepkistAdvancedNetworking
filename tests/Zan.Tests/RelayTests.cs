@@ -89,12 +89,10 @@ public class RelayTests
         await w.Until(() => a.Latest.Count == 2, "position after a pause");
         b.Core.SetLobby(null, 0);
         await w.Until(() => a.Room.PlayerCount == 1, "left");
-        string client = string.Join("\n", a.Log), server = await w.PlayerLog();
+        string client = string.Join("\n", a.Log), server = await w.PlayerLog("1 connected over UDP", "2 joined test.mod in lobby-1, 2 players, host 1", "2 sent the first position-like update",
+            "2 left test.mod in lobby-1, 1 players remain. Sent 2", "3 uses test.mod 1.0 fake line, refused: This key doesn't exist. (no key set)");
         foreach (string line in new[] { "Online over UDP", "player 2 is here", "first update from 2 on stream 1", "no updates from 2 on stream 1 for 3 s", "are back after", "player 2 left", "got 2 updates from 2" })
             Assert.Contains(line, client);
-        foreach (string line in new[] { "1 connected over UDP", "2 joined test.mod in lobby-1, 2 players, host 1", "2 sent the first position-like update", "2 left test.mod in lobby-1, 1 players remain. Sent 2",
-            "3 uses test.mod 1.0 fake line, refused: This key doesn't exist. (no key set)" })
-            Assert.Contains(line, server);
         Assert.DoesNotContain("127.0.0.1", server);
         Assert.Contains(c.Log, l => l.Contains("doesn't exist"));
     }
@@ -317,6 +315,87 @@ public class RelayTests
         var list = b.Mod.GetListingsAsync();
         await w.Until(() => list.IsCompleted, "listings");
         Assert.Single(list.Result);
+    }
+
+    [Fact]
+    public async Task ARestartPutsMoreBackThanFitsAtOnce()
+    {
+        await using World w = await World.Start(s => { s.ApprovedLimits.MessagesPerSecond = 40; s.JoinsPerMinutePerIp = 1000; });
+        Player a = w.Add(1).Join(ZanHostMode.AnyPlayer, transfer: true);
+        await w.Until(() => a.Room.IsHost, "host");
+        var big = new byte[a.Mod.Limits.StateBytes - 3 - 200 * 5 - 4]; // 4 more for "newer"
+        await w.Until(() => a.Room.SetState("big", big) == ZanSendResult.Sent, "the largest possible value");
+        int next = 0;
+        await w.Until(() => { while (next < 200 && a.Room.SetState("k" + next.ToString("000"), B("v")) == ZanSendResult.Sent) next++; return next == 200 && a.Room.StateKeys.Count == 201; }, "all set", 20);
+        await w.Until(() => a.Room.SetListing(B("list")) == ZanSendResult.Sent, "listed");
+        await w.For(0.2);
+        await w.RestartServer();
+        await w.Until(() => a.Events.Count(e => e == "joined") == 2, "rejoined", 40);
+        Assert.InRange(a.Room.StateKeys.Count, 0, 200);
+        await w.Until(() => a.Room.SetState("k199", B("newer")) == ZanSendResult.Sent, "the mod can still send", 3);
+        Player b = w.Add(2).Join(ZanHostMode.AnyPlayer, transfer: true);
+        await w.Until(() => b.Room.StateKeys.Count == 201, "everything is back", 20);
+        await w.Until(() => b.Room.GetState("k199")?.Length == 5, "what changed meanwhile stays");
+        Assert.Equal(big.Length, b.Room.GetState("big").Length);
+        var list = b.Mod.GetListingsAsync();
+        await w.Until(() => list.IsCompleted, "listings");
+        Assert.Single(await list);
+        Assert.DoesNotContain(a.Log, l => l.Contains("dropped"));
+    }
+
+    [Fact]
+    public async Task WithoutAHostEveryoneGetsTheirGroupsBack()
+    {
+        await using World w = await World.Start();
+        Player a = w.Add(1).Join(), b = w.Add(2).Join();
+        await w.Together(a, b);
+        a.Room.SetGroups(1, 1); b.Room.SetGroups(2, 2);
+        await w.Until(() => a.Room.MyGroups == 1 && b.Room.MyGroups == 2, "set");
+        await w.RestartServer();
+        await w.Until(() => a.Events.Count(e => e == "joined") == 2 && b.Events.Count(e => e == "joined") == 2, "rejoined", 40);
+        await w.Until(() => a.Room.MyGroups == 1 && b.Room.MyGroups == 2, "groups are back", 5);
+        a.Say("to two", ZanTarget.Groups(2));
+        await w.Until(() => b.Got == "1:to two", "message");
+    }
+
+    [Fact]
+    public async Task LeavingAndJoiningAgainAtOnceWorks()
+    {
+        await using World w = await World.Start(badUdp: true);
+        w.Udp.LossPercent = 20;
+        Player a = w.Add(1).Join(), b = w.Add(2).Join();
+        await w.Until(() => a.Room.PlayerCount == 2 && b.Room.PlayerCount == 2, "together", 30);
+        for (int i = 0; i < 15; i++)
+        {
+            a.Room.Leave();
+            a.Join();
+            await w.Until(() => a.Room.State == ZanRoomState.Joined && a.Room.PlayerCount == 2, "back in", 20);
+        }
+        await w.For(1);
+        Assert.Equal(ZanRoomState.Joined, a.Room.State);
+        Assert.DoesNotContain("closed Refused", a.Events);
+        Assert.Equal(2, b.Room.PlayerCount);
+    }
+
+    [Fact]
+    public void ABrokenModsFileIsNeverReplaced()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "zan-tests", Guid.NewGuid().ToString("N")), file = Path.Combine(folder, "mods.json");
+        Store server = new(folder), other = new(folder);
+        Assert.Null(other.Change(d => { d.Mods.Add(new ModRecord { Id = "one" }); return null; }));
+        Assert.Equal("no", server.Change(_ => "no"));
+        Assert.NotNull(server.FindMod("one")); // a refused change still sees what others did
+        File.WriteAllText(file, "{ \"Mods\": [");
+        File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddSeconds(5));
+        Assert.Contains("can't be read", server.Change(d => { d.Mods.Clear(); return null; }));
+        Assert.Equal("{ \"Mods\": [", File.ReadAllText(file));
+        Assert.NotNull(server.FindMod("one"));
+        other.Save();
+        File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddSeconds(10));
+        Parallel.For(0, 20, i => Assert.Null(new Store(folder).Change(d => { d.Mods.Add(new ModRecord { Id = "p" + i }); return null; })));
+        Assert.Null(server.Change(_ => null));
+        Assert.Equal(21, server.Data.Mods.Count);
+        Directory.Delete(folder, true);
     }
 
     [Fact]

@@ -231,9 +231,11 @@ public sealed class WebPanel
     {
         string mod = c.Request.Query["mod"];
         if (!int.TryParse(c.Request.Query["days"], out int days) || days is not (1 or 7 or 30 or 90)) return Problem(400, "Unknown range.");
-        bool allowed = admins.Contains(me) ? mod == History.Everything || store.FindMod(mod) != null : store.FindMod(mod)?.Owner == me;
-        if (!allowed) return Problem(404, "This mod doesn't exist.");
-        return await relay.Usage(mod == History.Everything ? mod : store.FindMod(mod).Id, days);
+        bool admin = admins.Contains(me);
+        if (admin && mod == History.Everything) return await relay.Usage(mod, days);
+        ModRecord record = store.FindMod(mod);
+        if (record == null || (!admin && record.Owner != me)) return Problem(404, "This mod doesn't exist.");
+        return await relay.Usage(record.Id, days);
     }
 
     // ---- Changing ----

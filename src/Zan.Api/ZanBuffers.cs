@@ -104,6 +104,7 @@ namespace ZAN
             for (int shift = 0; shift < 35; shift += 7)
             {
                 byte b = Byte();
+                if (shift == 28 && b > 0x0F) break; // more than 32 bits
                 value |= (uint)(b & 0x7F) << shift;
                 if (b < 0x80) return value;
             }

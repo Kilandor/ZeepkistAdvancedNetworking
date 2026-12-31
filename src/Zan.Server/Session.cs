@@ -20,16 +20,25 @@ public sealed class OpenMod
     public ModRecord Record;
     public string Version, Key, ClaimedId;
     public Limits Limits;
-    public Bucket Messages, Latest, Bytes;
+    public Budget Budget;
 
-    public void SetLimits(Limits limits)
+    public void SetLimits(Limits limits, Session session)
     {
         Limits = limits;
-        // The client holds itself to the limits, so the server leaves some room for timing.
-        Messages = new Bucket(limits.MessagesPerSecond * 1.5);
-        Latest = new Bucket(limits.LatestPerSecond * 1.5);
-        Bytes = new Bucket(limits.BytesPerSecond * 1.5);
+        if (!session.Budgets.TryGetValue(Record.Id, out Budget budget) || !budget.Fits(limits)) session.Budgets[Record.Id] = budget = new Budget(limits);
+        Budget = budget;
     }
+}
+
+/// <summary>What a player may still send with one mod. Registering the mod again doesn't fill it up.</summary>
+public sealed class Budget(Limits limits)
+{
+    // The client holds itself to the limits, so the server leaves some room for timing.
+    public readonly Bucket Messages = new(limits.MessagesPerSecond * 1.5), Latest = new(limits.LatestPerSecond * 1.5),
+        Bytes = new(limits.BytesPerSecond * 1.5, atLeast: Math.Max(limits.StateBytes, limits.MessageBytes) + 1024);
+
+    public bool Fits(Limits l) => (l.MessagesPerSecond, l.LatestPerSecond, l.BytesPerSecond, l.StateBytes, l.MessageBytes)
+        == (limits.MessagesPerSecond, limits.LatestPerSecond, limits.BytesPerSecond, limits.StateBytes, limits.MessageBytes);
 }
 
 /// <summary>A player with a checked Steam ID. Survives short drops and the switch between UDP and WebSocket.</summary>
@@ -45,11 +54,13 @@ public sealed class Session
     public LaneSet Lanes = new();
 
     public readonly Dictionary<byte, OpenMod> Mods = [];
+    public readonly Dictionary<string, Budget> Budgets = [];
     public readonly Dictionary<ushort, Member> Rooms = [];
     public string LobbyId = "";
     public ulong ReportedHost;
 
-    public readonly Bucket Control = new(10, 6);
+    /// <summary>Someone with many mods registers all of them and joins their rooms at once.</summary>
+    public readonly Bucket Control = new(10, 20);
     public Bucket Bytes;
 
     public bool IsLost => Link == null;

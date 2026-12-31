@@ -316,7 +316,12 @@ public class WebTests
 
         Player p = w.Add(Author, id: World.ModId).Join();
         await w.Until(() => p.Room.State == ZanRoomState.Joined, "joined");
-        await w.For(5.5); // measured once
+        for (int i = 0; ; i++) // until it was measured with the player in it
+        {
+            if ((await admin.Get("usage?mod=*&days=1")).EnumerateArray().Last().GetProperty("players").GetInt32() == 1) break;
+            Assert.True(i < 40, "never measured");
+            await w.For(0.5);
+        }
         await w.RestartServer();
         Assert.True((await author.Get("me")).GetProperty("signedIn").GetBoolean());
         Assert.Equal(3, (await author.Get("mods")).GetProperty("mods").GetArrayLength());
@@ -407,6 +412,19 @@ public class WebTests
         Assert.Equal(120, month.Count);
         Assert.Equal(420, month.Sum(u => u.In + u.Out));
         h.Save();
+
+        // A finished hour that couldn't be written is not lost.
+        string other = Path.Combine(folder, "other");
+        Directory.CreateDirectory(other);
+        File.WriteAllText(Path.Combine(other, "usage-now.json"), JsonSerializer.Serialize(new[] { U(1, 4) }));
+        var stuck = new History(other, log);
+        Directory.CreateDirectory(Path.Combine(other, "usage.jsonl")); // can't be written
+        stuck.Add("m", 3, 1, 5, 5, 0);
+        Directory.Delete(Path.Combine(other, "usage.jsonl"));
+        stuck.Save();
+        stuck.Save();
+        Assert.Equal([4, 3], new History(other, log).Read("m", 7).Where(u => u.Players > 0).Select(u => u.Players));
+
         Assert.Equal([2, 5, 4, 3], new History(folder, log).Read("m", 7).Where(u => u.Players > 0).Select(u => u.Players));
         Directory.Delete(folder, true);
     }

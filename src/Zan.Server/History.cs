@@ -25,6 +25,8 @@ public sealed class History
     private readonly ILogger log;
     private readonly List<UsageHour> hours = [];
     private Dictionary<string, UsageHour> current = [];
+    /// <summary>Finished hours that are not in the file yet.</summary>
+    private readonly List<UsageHour> unwritten = [];
     private DateTime hour = HourOf(DateTime.UtcNow), savedAt;
 
     public History(string folder, ILogger log)
@@ -79,18 +81,31 @@ public sealed class History
 
     private void FinishHour(DateTime next)
     {
-        try { if (current.Count > 0) File.AppendAllLines(file, current.Values.Select(u => JsonSerializer.Serialize(u))); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.LogWarning("Can't write usage.jsonl: {Error}", e.Message); }
+        unwritten.AddRange(current.Values);
         hours.AddRange(current.Values);
         hours.RemoveAll(u => u.Hour < next.AddDays(-Days));
+        // Written before the new hour is saved, so a crash in between loses nothing.
+        WriteFinished();
         current = [];
         hour = next;
         Save();
     }
 
+    private void WriteFinished()
+    {
+        if (unwritten.Count == 0) return;
+        try
+        {
+            File.AppendAllText(file, string.Concat(unwritten.Select(u => JsonSerializer.Serialize(u) + "\n")));
+            unwritten.Clear();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.LogWarning("Can't write usage.jsonl, trying again in a minute: {Error}", e.Message); }
+    }
+
     public void Save()
     {
         savedAt = DateTime.UtcNow;
+        WriteFinished();
         try
         {
             File.WriteAllText(nowFile + ".new", JsonSerializer.Serialize(current.Values));

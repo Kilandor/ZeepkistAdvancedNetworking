@@ -101,7 +101,7 @@ namespace ZAN.Windows
             private const float Margin = 10;
             private readonly ZeepWindow window;
             private bool dragging;
-            private Vector2 corner;
+            private Vector2 corner, free = Vector2.one;
 
             public Drawer(ZeepWindow window) => this.window = window;
 
@@ -112,7 +112,7 @@ namespace ZAN.Windows
                 try
                 {
                     if (window.visible()) Draw(gui);
-                    else { dragging = false; window.nextFill = 0; }
+                    else { if (dragging) Drop(gui); window.nextFill = 0; }
                 }
                 catch (Exception e) { window.Break(e); }
             }
@@ -130,12 +130,12 @@ namespace ZAN.Windows
 
                 // y goes up here.
                 Vector2 screen = gui.Canvas.ScreenSize;
-                var free = new Vector2(Mathf.Max(1, screen.x - content.Width - 2 * Margin), Mathf.Max(1, screen.y - content.Height - 2 * Margin));
+                free = new Vector2(Mathf.Max(1, screen.x - content.Width - 2 * Margin), Mathf.Max(1, screen.y - content.Height - 2 * Margin));
                 if (!dragging) corner = new Vector2(Mathf.Clamp01(window.place.Value.x) * free.x, Mathf.Clamp01(window.place.Value.y) * free.y);
                 gui.Canvas.PushOrder(Order);
                 try
                 {
-                    Drag(gui, free, screen);
+                    Drag(gui, screen);
                     float left = Margin + corner.x, top = screen.y - Margin - corner.y;
                     gui.Canvas.Rect(new ImRect(left, top - content.Height, content.Width, content.Height), WindowContent.Back);
                     foreach (WindowContent.Item item in content.Items)
@@ -149,11 +149,11 @@ namespace ZAN.Windows
                 finally { gui.Canvas.PopOrder(); }
             }
 
-            private void Drag(ImGui gui, Vector2 free, Vector2 screen)
+            private void Drag(ImGui gui, Vector2 screen)
             {
                 uint id = gui.GetControlId(window.name);
                 // Without a cursor it must not take clicks from the game.
-                if (!Cursor.visible) { if (dragging) Drop(gui, free); return; }
+                if (!Cursor.visible) { if (dragging) Drop(gui); return; }
                 gui.RegisterControl(id, new ImRect(Margin + corner.x, screen.y - Margin - corner.y - window.content.Height, window.content.Width, window.content.Height));
                 ImMouseEvent mouse = gui.Input.MouseEvent;
                 if (!dragging)
@@ -162,13 +162,13 @@ namespace ZAN.Windows
                     dragging = true;
                     gui.SetActiveControl(id, ImControlFlag.Draggable);
                 }
-                else if (!gui.IsControlActive(id) || mouse.Type == ImMouseEventType.Up) { Drop(gui, free); return; }
+                else if (!gui.IsControlActive(id) || mouse.Type == ImMouseEventType.Up) { Drop(gui); return; }
                 if (mouse.Type == ImMouseEventType.BeginDrag || mouse.Type == ImMouseEventType.Drag)
                     corner = new Vector2(Mathf.Clamp(corner.x + mouse.Delta.x, 0, free.x), Mathf.Clamp(corner.y - mouse.Delta.y, 0, free.y));
                 if (mouse.Type != ImMouseEventType.None) gui.Input.UseMouseEvent();
             }
 
-            private void Drop(ImGui gui, Vector2 free)
+            private void Drop(ImGui gui)
             {
                 dragging = false;
                 if (gui.IsControlActive(gui.GetControlId(window.name))) gui.ResetActiveControl();

@@ -224,8 +224,10 @@ const DAYS = [[1, "24 hours"], [7, "7 days"], [30, "30 days"], [90, "90 days"]];
 
 async function usageBlock(mod) {
   const box = h("div");
+  let latest = 0;
   const load = async () => {
-    const hours = await get(`usage?mod=${encodeURIComponent(mod)}&days=${range}`);
+    const mine = ++latest, hours = await get(`usage?mod=${encodeURIComponent(mod)}&days=${range}`);
+    if (mine !== latest) return; // another range was picked meanwhile
     const sum = k => hours.reduce((a, u) => a + u[k], 0);
     box.replaceChildren(h("div", { class: "head" }, h("h2", null, "Usage"), ranges(DAYS, range, v => { range = v; load().catch(fail); })),
       h("p", { class: "quiet" }, `${whole(sum("messages"))} messages, ${bytes(sum("out") + sum("in"))} in total` + (sum("dropped") ? `, ${whole(sum("dropped"))} dropped because of a limit` : "") + "."), usageCharts(hours));
@@ -248,7 +250,7 @@ const LIMITS = { roomPlayers: "Players in a room", totalPlayers: "Players with t
 const limit = (name, v) => name.toLowerCase().includes("bytes") ? (v >= 1024 ? v / 1024 + " KB" : v + " B") : whole(v);
 
 function askApproval(m) {
-  return ask("Ask for approval", "Your key stays the same, it only loses its limits and end date.", "Send request", { input: "What does your mod do? A link helps.", value: m.note }).then(note => { if (note !== null) act(false, "request", m.id, note, undefined, "Request sent."); });
+  return ask("Ask for approval", "Your key stays the same, it gets much higher limits and no end date.", "Send request", { input: "What does your mod do? A link helps.", value: m.note }).then(note => { if (note !== null) act(false, "request", m.id, note, undefined, "Request sent."); });
 }
 
 async function pageMods() {
@@ -404,7 +406,7 @@ const ADMIN = { overview: ["Overview", pageOverview, 10], mods: ["Mods", pageAdm
 function drawFrame(hash) {
   const nav = $("nav"), who = $("who");
   nav.hidden = !me.signedIn;
-  who.replaceChildren(...(me.signedIn ? [h("span", null, me.name || me.steamId), h("button", { onclick: async () => { await post("logout", {}); me = { signedIn: false }; location.hash = "#"; show(); } }, "Sign out")] : []));
+  who.replaceChildren(...(me.signedIn ? [h("span", null, me.name || me.steamId), h("button", { onclick: async () => { if (!await post("logout", {})) return; me = { signedIn: false }; location.hash = "#"; show(); } }, "Sign out")] : []));
   const item = (to, name, count, on) => h("a", { href: to, "aria-current": on ? "page" : null }, name, count > 0 && h("i", null, count));
   const counts = { mods: me.requests, warnings: me.warnings }, part = hash.split("/")[1];
   nav.replaceChildren(item("#", "My mods", 0, !hash.startsWith("admin")), ...(me.admin ? Object.entries(ADMIN).map(([k, [name]]) => item("#admin/" + k, name, counts[k], hash.startsWith("admin") && (part === k || (k === "mods" && part === "mod")))) : []));

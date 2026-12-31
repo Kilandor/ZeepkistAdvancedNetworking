@@ -47,9 +47,11 @@ namespace ZanSample
             room = zan.JoinRoom(new ZanRoomOptions { HostMode = ZanHostMode.GameHost, EveryLobby = true });
             room.Joined += () => Logger.LogInfo(room.PlayerCount == 1 ? "Nobody else here has this mod yet." : $"{room.PlayerCount} players have this mod.");
             room.Closed += reason => Logger.LogInfo("Out of the room: " + reason);
+            room.HostChanged += () => newTotal = null;
             room.HostChanged += () => Logger.LogInfo(room.IsHost ? "I keep the total now." : "The host is " + room.HostSteamId);
             room.Paused += () => Logger.LogInfo("Waiting: the lobby's host doesn't have this mod.");
             room.MessageReceived += OnMessage;
+            room.StateChanged += name => { if (newTotal == Total) newTotal = null; };
             room.StateChanged += name => Logger.LogInfo("The total is " + Total);
             SetupCars();
             SetupLatency();
@@ -126,6 +128,13 @@ namespace ZanSample
             if (amount == 1) Add(amount);
         }
 
-        private void Add(int amount) => room.SetState("total", new ZanWriter().Int(Total + amount).ToArray());
+        /// <summary>What the host already sent. The room's state follows a moment later, and two players can count in between.</summary>
+        private int? newTotal;
+
+        private void Add(int amount)
+        {
+            int next = (newTotal ?? Total) + amount;
+            if (room.SetState("total", new ZanWriter().Int(next).ToArray()) == ZanSendResult.Sent) newTotal = next;
+        }
     }
 }

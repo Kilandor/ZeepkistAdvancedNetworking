@@ -26,6 +26,7 @@ public sealed class UdpServer : INetEventListener, IDisposable
     private readonly ILogger log;
     private readonly SecureLayer layer;
     private readonly NetManager net;
+    private readonly Timer tidy;
     private readonly ConcurrentDictionary<NetPeer, (UdpLink link, Session session)> links = new();
     public int Port => net.LocalPort;
 
@@ -36,6 +37,7 @@ public sealed class UdpServer : INetEventListener, IDisposable
         net = UdpSettings.Create(this, layer);
         if (!net.Start(IPAddress.Parse(settings.UdpAddress), IPAddress.IPv6None, settings.UdpPort))
             throw new InvalidOperationException($"UDP port {settings.UdpPort} on {settings.UdpAddress} can't be opened. Is it in use?");
+        tidy = new Timer(_ => layer.ForgetEnded(), null, 60_000, 60_000);
     }
 
     public void OnConnectionRequest(ConnectionRequest request)
@@ -66,7 +68,7 @@ public sealed class UdpServer : INetEventListener, IDisposable
     public void OnNetworkError(IPEndPoint endPoint, SocketError error) => log.LogDebug("UDP error {Error}", error);
     public void OnNetworkReceiveUnconnected(IPEndPoint remote, NetPacketReader reader, UnconnectedMessageType type) { }
 
-    public void Dispose() => net.Stop(true);
+    public void Dispose() { tidy.Dispose(); net.Stop(true); }
 }
 
 /// <summary>One player on the fallback.</summary>

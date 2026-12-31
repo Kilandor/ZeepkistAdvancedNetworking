@@ -26,6 +26,14 @@ public class ProtocolTests
     }
 
     [Fact]
+    public void NumbersOver32BitsAreRefused()
+    {
+        Assert.Equal(uint.MaxValue, new ZanReader([0xFF, 0xFF, 0xFF, 0xFF, 0x0F]).Packed());
+        Assert.Throws<InvalidDataException>(() => new ZanReader([0xFF, 0xFF, 0xFF, 0xFF, 0x1F]).Packed());
+        Assert.Throws<InvalidDataException>(() => new ZanReader([0x80, 0x80, 0x80, 0x80, 0x80, 0x01]).Packed());
+    }
+
+    [Fact]
     public void EncryptionWorksBothWaysAndRefusesChangesAndCopies()
     {
         var (client, server) = Pair();

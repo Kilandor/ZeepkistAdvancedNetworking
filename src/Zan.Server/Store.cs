@@ -45,6 +45,7 @@ public sealed class Store(string folder)
     public static readonly JsonSerializerOptions Json = new() { WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly string file = Path.Combine(folder, "mods.json");
     private DateTime loadedStamp;
+    private string unreadable;
     private volatile StoreData data = new();
 
     public StoreData Data { get => data; private set => data = value; }
@@ -56,36 +57,62 @@ public sealed class Store(string folder)
         if (stamp == loadedStamp) return false;
         try
         {
-            Data = stamp == default ? new StoreData() : JsonSerializer.Deserialize<StoreData>(File.ReadAllText(file), Json);
+            Data = stamp == default ? new StoreData() : JsonSerializer.Deserialize<StoreData>(File.ReadAllText(file), Json) ?? throw new JsonException("it is empty.");
             loadedStamp = stamp;
+            unreadable = null;
             return true;
         }
-        catch (JsonException e) { loadedStamp = stamp; problem?.Invoke("mods.json can't be read, the previous settings stay in use: " + e.Message); }
-        catch (IOException) { } // being written right now, the next check gets it
+        catch (JsonException e)
+        {
+            loadedStamp = stamp;
+            unreadable = "mods.json can't be read, the previous settings stay in use: " + e.Message;
+            problem?.Invoke(unreadable);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { unreadable = "mods.json can't be opened: " + e.Message; } // maybe being written right now, the next check gets it
         return false;
     }
 
-    public void Save()
+    public void Save() => Write(Data);
+
+    private void Write(StoreData what)
     {
         Directory.CreateDirectory(folder);
         string temp = file + ".new";
-        File.WriteAllText(temp, JsonSerializer.Serialize(Data, Json));
+        File.WriteAllText(temp, JsonSerializer.Serialize(what, Json));
         File.Move(temp, file, true);
+    }
+
+    /// <summary>The server and the command line are separate programs, and each writes the whole file. Null when the other one doesn't let go.</summary>
+    private FileStream Lock()
+    {
+        Directory.CreateDirectory(folder);
+        for (int i = 0; i < 40; i++)
+            try { return new FileStream(file + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) { Thread.Sleep(25); }
+        return null;
     }
 
     /// <summary>
     /// Changes a copy, saves it and then switches to it, so other threads never see a half-made change.
-    /// Nothing happens when the change returns a problem.
+    /// Nothing is changed when it returns a problem.
     /// </summary>
     public string Change(Func<StoreData, string> change)
     {
-        Reload();
-        var copy = JsonSerializer.Deserialize<StoreData>(JsonSerializer.Serialize(Data, Json), Json);
-        if (change(copy) is { } problem) return problem;
-        Data = copy;
-        Save();
-        loadedStamp = File.GetLastWriteTimeUtc(file);
-        return null;
+        try
+        {
+            using FileStream mine = Lock();
+            if (mine == null) return "Something else is changing the mods right now. Try again.";
+            Reload();
+            // Saving now would replace a file someone may still want to repair.
+            if (unreadable != null) return unreadable;
+            var copy = JsonSerializer.Deserialize<StoreData>(JsonSerializer.Serialize(Data, Json), Json);
+            if (change(copy) is { } problem) return problem;
+            Write(copy);
+            Data = copy;
+            loadedStamp = File.GetLastWriteTimeUtc(file);
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return "The change can't be saved: " + e.Message; }
     }
 
     public ModRecord FindKey(string key) => string.IsNullOrEmpty(key) ? null : Data.Mods.Find(m => m.Keys.Contains(key));

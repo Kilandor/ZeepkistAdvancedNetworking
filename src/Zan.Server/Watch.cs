@@ -90,12 +90,12 @@ public sealed class Warnings(string folder, ILogger log)
         lock (last)
         {
             if (!changed) return;
-            changed = false;
             try
             {
                 Directory.CreateDirectory(folder);
                 File.WriteAllText(flagsFile + ".new", JsonSerializer.Serialize(Flags.Values, Store.Json));
                 File.Move(flagsFile + ".new", flagsFile, true);
+                changed = false;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.LogWarning("Can't write flags.json: {Error}", e.Message); }
         }

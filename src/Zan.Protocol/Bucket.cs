@@ -10,13 +10,21 @@ namespace ZAN.Protocol
         private double left;
         private long last = Stopwatch.GetTimestamp();
 
-        public Bucket(double perSecond, double burstSeconds = 2) { this.perSecond = perSecond; most = left = perSecond * burstSeconds; }
+        /// <param name="atLeast">The largest single amount that must be possible, whatever the rate.</param>
+        public Bucket(double perSecond, double burstSeconds = 2, double atLeast = 0) { this.perSecond = perSecond; most = left = Math.Max(perSecond * burstSeconds, atLeast); }
 
-        public bool Take(double amount)
+        private void Refill()
         {
             long now = Stopwatch.GetTimestamp();
             if (left < most) left = Math.Min(most, left + (now - last) / (double)Stopwatch.Frequency * perSecond);
             last = now;
+        }
+
+        public bool IsHalfFull { get { Refill(); return left >= most / 2; } }
+
+        public bool Take(double amount)
+        {
+            Refill();
             if (amount > left) return false;
             left -= amount;
             return true;

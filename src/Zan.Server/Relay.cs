@@ -159,7 +159,7 @@ public sealed partial class Relay : IDisposable
     {
         ulong id = r.ULong();
         byte[] token = r.Raw(16);
-        if (!sessions.TryGetValue(id, out Session s) || !CryptographicOperations.FixedTimeEquals(token, s.Token) || (link.ProvenSession != 0 && link.ProvenSession != id))
+        if (!sessions.TryGetValue(id, out Session s) || s.Ended || !CryptographicOperations.FixedTimeEquals(token, s.Token) || (link.ProvenSession != 0 && link.ProvenSession != id))
         {
             link.Send([(byte)Frame.Gone, GoneUnknown]);
             return;
@@ -175,7 +175,7 @@ public sealed partial class Relay : IDisposable
         s.HeardAt = Environment.TickCount64;
         links[link] = s;
         s.Bytes.AllowBacklog(away + 12);
-        foreach (OpenMod m in s.Mods.Values) { m.Messages?.AllowBacklog(away + 12); m.Bytes?.AllowBacklog(away + 12); }
+        foreach (OpenMod m in s.Mods.Values) { m.Budget.Messages.AllowBacklog(away + 12); m.Budget.Bytes.AllowBacklog(away + 12); }
         var w = new ZanWriter().Byte((byte)Frame.Welcome);
         s.Lanes.WriteReceived(w);
         link.Send(w.ToArray());
@@ -238,11 +238,11 @@ public sealed partial class Relay : IDisposable
         stat.MessagesIn++;
         if (op == Op.Latest)
         {
-            if (!m.Mod.Latest.Take(1) || !m.Mod.Bytes.Take(size)) { stat.Dropped++; Drop(s, m, "too many position-like updates"); return; }
+            if (!m.Mod.Budget.Latest.Take(1) || !m.Mod.Budget.Bytes.Take(size)) { stat.Dropped++; Drop(s, m, "too many position-like updates"); return; }
             OnLatest(m, r);
             return;
         }
-        if (!m.Mod.Messages.Take(1) || !m.Mod.Bytes.Take(size)) { stat.Dropped++; Drop(s, m, "too many messages"); return; }
+        if (!m.Mod.Budget.Messages.Take(1) || !m.Mod.Budget.Bytes.Take(size)) { stat.Dropped++; Drop(s, m, "too many messages"); return; }
         if (size > Math.Max(m.Mod.Limits.MessageBytes, op == Op.SetState ? m.Mod.Limits.StateBytes : 0) + 256) { stat.Dropped++; Drop(s, m, "a message that is too large"); return; }
         switch (op)
         {
@@ -280,8 +280,10 @@ public sealed partial class Relay : IDisposable
         if (s.Mods.Count >= 64 && !s.Mods.ContainsKey(slot)) return;
         var open = new OpenMod { Key = r.String(), ClaimedId = r.String() ?? "", Version = r.String() ?? "" };
         string hash = r.String();
-        string problem = Check(s, open, hash);
-        s.Mods.Remove(slot);
+        // These end up in logs, warnings and files.
+        string problem = open.ClaimedId.Length > 200 || open.Version.Length > 64 || hash?.Length > 128 ? "The mod's ID or version is too long." : Check(s, open, hash);
+        if (s.Mods.Remove(slot, out OpenMod before))
+            foreach (Member m in s.Rooms.Values.Where(m => m.Mod == before).ToArray()) Remove(m, ZanCloseReason.Refused, "The mod was registered again.");
         if (problem == null) s.Mods[slot] = open;
         players.Write($"{s.SteamId} uses {open.ClaimedId} {open.Version}{(problem == null ? "" : ", refused: " + problem)}{(string.IsNullOrEmpty(open.Key) ? " (no key set)" : "")}");
         AnswerMod(s, slot, open, problem);
@@ -310,7 +312,7 @@ public sealed partial class Relay : IDisposable
         if (mod.Approved && !string.IsNullOrEmpty(hash) && !files.Matches(mod.Id, open.Version, hash))
             warnings.Raise($"file {mod.Id} {open.Version} {hash}", $"Mod {mod.Id} {open.Version} is a different file than before (player {s.SteamId}).");
         open.Record = mod;
-        open.SetLimits(limits);
+        open.SetLimits(limits, s);
         return null;
     }
 
@@ -370,7 +372,7 @@ public sealed partial class Relay : IDisposable
         if (votes.Count == 0) return;
         int most = votes.Max(v => v.count);
         var winners = votes.Where(v => v.count == most).ToList();
-        if (winners.Any(v => v.host == lobby.Host)) return;
+        if (winners.Count != 1 || winners[0].host == lobby.Host) return;
         lobby.Host = winners[0].host;
         players.Write($"Lobby {lobbyId}: host is {lobby.Host}");
         foreach (Room room in lobby.Rooms.ToArray()) if (room.HostMode == ZanHostMode.GameHost) SetHost(room, room.Members.Find(m => m.SteamId == lobby.Host));
@@ -417,6 +419,8 @@ public sealed partial class Relay : IDisposable
 
         Lobby lobby = lobbies[lobbyId];
         var key = (mod.Record.Id, lobbyId, name);
+        // Leaving travels in another lane than joining again, so it can arrive later.
+        if (rooms.TryGetValue(key, out Room open) && open.Members.Find(m => m.Session == s) is { } before) Remove(before);
         bool created = false;
         if (!rooms.TryGetValue(key, out Room room))
         {
@@ -428,7 +432,6 @@ public sealed partial class Relay : IDisposable
             };
             lobby.Rooms.Add(room);
         }
-        if (room.Members.Any(m => m.Session == s)) { Refuse(s, handle, why: "This room was already joined."); return; }
         if (room.Members.Count >= Math.Min(room.Limits.RoomPlayers, 250)) { Refuse(s, handle, ZanCloseReason.RoomFull, "The room is full."); return; }
 
         // Numbers go round, so a late packet about someone who left isn't taken for a new player.
@@ -703,7 +706,7 @@ public sealed partial class Relay : IDisposable
                 else
                 {
                     open.Record = mod;
-                    open.SetLimits(mod.LimitsFrom(settings));
+                    open.SetLimits(mod.LimitsFrom(settings), s);
                 }
                 AnswerMod(s, slot, open, problem);
             }

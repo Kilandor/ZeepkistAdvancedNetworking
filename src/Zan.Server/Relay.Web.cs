@@ -52,8 +52,10 @@ public sealed partial class Relay
     /// <summary>Changes mods or bans. Players who are online notice right away. Returns what is wrong, or null.</summary>
     public Task<string> Change(Func<StoreData, string> change) => Ask(() =>
     {
+        StoreData before = store.Data;
         string problem = store.Change(change);
-        if (problem == null) ApplyStore();
+        // Also when this change failed: the file may have had others.
+        if (store.Data != before) ApplyStore();
         return problem;
     });
 
