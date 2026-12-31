@@ -36,10 +36,17 @@ public sealed class FakeSteam : IAsyncDisposable
             try
             {
                 HttpListenerContext c = await listener.GetContextAsync();
-                if (c.Request.HttpMethod == "GET" && BrowserIs != 0)
+                if (c.Request.Url.AbsolutePath == "/openid/login" && c.Request.HttpMethod == "GET" && BrowserIs != 0)
                 {
                     var fields = Sign(c.Request.Url.ToString(), BrowserIs);
                     c.Response.Redirect(fields["openid.return_to"] + "&" + string.Join('&', fields.Select(f => f.Key + "=" + Uri.EscapeDataString(f.Value))));
+                    c.Response.Close();
+                    continue;
+                }
+                if (c.Request.Url.AbsolutePath.StartsWith("/ISteamUser/"))
+                {
+                    if (Down) c.Response.StatusCode = 503;
+                    else c.Response.OutputStream.Write(JsonSerializer.SerializeToUtf8Bytes(ApiAnswer(c.Request)));
                     c.Response.Close();
                     continue;
                 }
@@ -52,6 +59,21 @@ public sealed class FakeSteam : IAsyncDisposable
                 c.Response.Close();
             }
             catch (Exception e) when (e is HttpListenerException or ObjectDisposedException) { return; }
+    }
+
+    /// <summary>Accounts that exist: name, custom URL name and picture.</summary>
+    public readonly Dictionary<ulong, (string name, string custom, string avatar)> Accounts = [];
+    public string Api => Url.Replace("/openid/login", "");
+
+    private object ApiAnswer(HttpListenerRequest r)
+    {
+        if (r.Url.AbsolutePath.Contains("ResolveVanityURL"))
+        {
+            ulong id = Accounts.FirstOrDefault(a => string.Equals(a.Value.custom, r.QueryString["vanityurl"], StringComparison.OrdinalIgnoreCase)).Key;
+            return new { response = id == 0 ? (object)new { success = 42, message = "No match" } : new { success = 1, steamid = id.ToString() } };
+        }
+        var asked = r.QueryString["steamids"].Split(',').Select(ulong.Parse).Where(Accounts.ContainsKey);
+        return new { response = new { players = asked.Select(i => new { steamid = i.ToString(), personaname = Accounts[i].name, avatarmedium = Accounts[i].avatar }) } };
     }
 
     /// <summary>What Steam adds to the return address after someone signed in.</summary>
@@ -123,9 +145,10 @@ public class WebTests
 
     private static async Task<(World w, FakeSteam steam)> Start()
     {
+        Environment.SetEnvironmentVariable("ZAN_STEAM_KEY", "test"); // never the real one
         var steam = new FakeSteam();
         string url = $"http://127.0.0.1:{FakeSteam.FreePort()}";
-        World w = await World.Start(s => { s.HttpUrl = s.PublicUrl = url; s.Admins = Admin.ToString(); s.SteamLoginUrl = steam.Url; });
+        World w = await World.Start(s => { s.HttpUrl = s.PublicUrl = url; s.Admins = Admin.ToString(); s.SteamLoginUrl = steam.Url; s.SteamApiUrl = steam.Api; });
         return (w, steam);
     }
 
@@ -198,7 +221,7 @@ public class WebTests
         await using var _ = w; await using var __ = steam;
         string url = w.Settings.PublicUrl;
         Browser stranger = new(url, steam), author = await new Browser(url, steam).SignIn(Author), other = await new Browser(url, steam).SignIn(Other);
-        string[] admin = ["admin/overview", "admin/mods", "admin/players", "admin/lobbies", "admin/warnings", "admin/bans"];
+        string[] admin = ["admin/overview", "admin/mods", "admin/players", "admin/lobbies", "admin/warnings", "admin/bans", "admin/people", "admin/find?who=" + Author];
         foreach (string path in admin)
         {
             Assert.Equal(HttpStatusCode.Unauthorized, (await stranger.Raw("/api/web/" + path)).StatusCode);
@@ -315,6 +338,53 @@ public class WebTests
         author.Cookies.Add(new Uri(url), new Cookie("zan", token)); // a copied cookie is worthless after signing out
         Assert.False((await author.Get("me")).GetProperty("signedIn").GetBoolean());
         Assert.Contains("ban " + Author, File.ReadAllText(Path.Combine(w.Settings.DataFolder, "admin.log")));
+    }
+
+    [Fact]
+    public async Task AnAdminFindsPeople()
+    {
+        var (w, steam) = await Start();
+        await using var _ = w; await using var __ = steam;
+        string url = w.Settings.PublicUrl;
+        steam.Accounts[Author] = ("Some One", "SomeOne_1", "https://avatars.steamstatic.com/a_medium.jpg");
+        steam.Accounts[Other] = ("SomeOne_1", "76561198000000002", "https://evil.example/a.jpg"); // looks like Author in two ways
+        Browser author = await new Browser(url, steam).SignIn(Author), admin = await new Browser(url, steam).SignIn(Admin);
+        async Task<JsonElement> Find(string who, HttpStatusCode expected)
+        {
+            var r = await admin.Raw("/api/web/admin/find?who=" + Uri.EscapeDataString(who));
+            Assert.True(expected == r.StatusCode, who);
+            return await r.Content.ReadFromJsonAsync<JsonElement>();
+        }
+        foreach (string who in new[] { Author.ToString(), $" {Author} ", "https://steamcommunity.com/profiles/" + Author, $"steamcommunity.com/profiles/{Author}/?l=x", "https://steamcommunity.com/id/SomeOne_1/", "http://www.steamcommunity.com/id/someone_1/games?tab=all", "SomeOne_1" })
+        {
+            JsonElement found = await Find(who, HttpStatusCode.OK);
+            Assert.Equal(Author.ToString(), found.GetProperty("steamId").GetString());
+            Assert.Equal("Some One", found.GetProperty("name").GetString());
+            Assert.StartsWith("https://avatars.", found.GetProperty("avatar").GetString());
+        }
+        // In an /id/ link it is a custom name, even when it looks like a Steam ID.
+        JsonElement tricky = await Find("https://steamcommunity.com/id/" + Author, HttpStatusCode.OK);
+        Assert.Equal(Other.ToString(), tricky.GetProperty("steamId").GetString());
+        Assert.Equal(JsonValueKind.Null, tricky.GetProperty("avatar").ValueKind);
+        foreach (string who in new[] { "", "x", "nobody-has-this", "76561198000000099", "103582791429521412", "Some One", "https://evil.example/id/SomeOne_1", "https://steamcommunity.com.evil.example/id/SomeOne_1", "https://steamcommunity.com/profiles/SomeOne_1", "a&steamid=1" })
+            Assert.False(string.IsNullOrEmpty((await Find(who, HttpStatusCode.NotFound)).GetProperty("error").GetString()));
+
+        // Known people: whoever signed in, also after signing out and a restart, with their mods.
+        Assert.Null(await author.Post("mods", new { action = "add", id = "author.mod", name = "Mine" }));
+        Assert.Null(await author.Post("logout", new { }));
+        await w.RestartServer();
+        JsonElement known = (await admin.Get("admin/people")).EnumerateArray().Single(p => p.GetProperty("steamId").GetString() == Author.ToString());
+        Assert.Equal("Mine", known.GetProperty("mods")[0].GetString());
+
+        foreach (string bad in new[] { "SomeOne_1", "0", "5", "" }) Assert.Equal("That is not a Steam ID.", await admin.Post("admin", new { action = "owner", id = "author.mod", value = bad }));
+        Assert.Null(await admin.Post("admin", new { action = "owner", id = "author.mod", value = Other.ToString() }));
+        await author.SignIn(Author);
+        Assert.Equal(0, (await author.Get("mods")).GetProperty("mods").GetArrayLength());
+
+        // Without Steam an ID still works, but shows no old or made up name. A custom name can't be looked up.
+        steam.Down = true;
+        Assert.Equal(JsonValueKind.Null, (await Find("76561198000000050", HttpStatusCode.OK)).GetProperty("name").ValueKind);
+        Assert.StartsWith("Steam can't be reached", (await Find("SomeOne_1", HttpStatusCode.NotFound)).GetProperty("error").GetString());
     }
 
     [Fact]

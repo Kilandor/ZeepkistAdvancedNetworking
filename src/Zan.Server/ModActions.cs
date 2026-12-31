@@ -43,7 +43,7 @@ public static class ModActions
                 else return "That is not a number.";
                 return null;
             case "owner":
-                if (!ulong.TryParse(first, out ulong owner)) return "That is not a Steam ID.";
+                if (!ulong.TryParse(first, out ulong owner) || !IsPerson(owner)) return "That is not a Steam ID.";
                 mod.Owner = owner;
                 return null;
             case "rename":
@@ -56,6 +56,9 @@ public static class ModActions
 
     /// <summary>The same characters BepInEx allows in a plugin's GUID.</summary>
     public static bool IsValidId(string id) => id is { Length: >= 3 and <= 100 } && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-');
+
+    /// <summary>The range Steam uses for people. Groups and game servers have other numbers.</summary>
+    public static bool IsPerson(ulong steamId) => steamId is > 76561197960265728 and <= 76561202255233023;
 
     /// <summary>One line without control characters, or null when nothing is left.</summary>
     public static string Text(string text, int most)

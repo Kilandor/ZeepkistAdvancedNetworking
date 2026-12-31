@@ -70,6 +70,57 @@ function ask(title, text, button, { input, danger, value } = {}) {
   });
 }
 
+const picture = p => p.avatar ? h("img", { src: p.avatar, alt: "", width: 40, height: 40 }) : h("span", { class: "nopic" });
+/**
+ * Lets an admin pick someone: from the people we know, or by Steam ID, profile link or custom URL name.
+ * The found account is always shown before anything happens. Gives null when cancelled, otherwise { person, text }.
+ */
+function pickPerson(title, consequence, button, { input, danger } = {}) {
+  return new Promise(resolve => {
+    const d = $("dialog");
+    let result = null, people = [], open = true;
+    const cancel = () => h("button", { type: "button", onclick: () => d.close() }, "Cancel");
+    function search(typed) {
+      const field = h("input", { value: typed || "", maxlength: 200, autocomplete: "off", spellcheck: "false" }), list = h("div", { class: "people" }), problem = h("p", { class: "problem", role: "alert", hidden: true });
+      const find = h("button", { class: "main" }, "Find on Steam");
+      const fill = () => {
+        const text = field.value.trim().toLowerCase();
+        const some = people.filter(p => [p.name || "", p.steamId, ...p.mods].some(x => x.toLowerCase().includes(text)));
+        list.replaceChildren(...(some.length ? some.map(p => h("button", { type: "button", class: "person", onclick: () => confirm(p, field.value) }, picture(p),
+          h("span", null, h("b", null, p.name || p.steamId), h("span", { class: "quiet small" }, p.mods.length ? p.mods.join(", ") : "Signed in here, no mods")))) : [h("p", { class: "quiet small" }, "Nobody here matches. Use Find on Steam.")]));
+        find.disabled = !text; problem.hidden = true;
+      };
+      field.addEventListener("input", fill);
+      d.replaceChildren(h("form", { onsubmit: async e => {
+        e.preventDefault();
+        const text = field.value.trim();
+        find.disabled = true;
+        try {
+          const person = await get("admin/find?who=" + encodeURIComponent(text));
+          if (open && field.isConnected && field.value.trim() === text) confirm(person, text);
+        } catch (x) { problem.textContent = x.message; problem.hidden = false; }
+        find.disabled = !field.value.trim();
+      } }, h("h2", null, title), h("label", null, h("span", null, "Name, Steam ID, profile link or custom URL name"), field), problem, list, h("div", { class: "row" }, cancel(), find)));
+      fill(); field.focus();
+      return fill;
+    }
+    function confirm(person, typed) {
+      const field = input && h("input", { maxlength: 200 }), yes = h("button", { class: danger ? "danger" : "main" }, button);
+      d.replaceChildren(h("form", { onsubmit: e => { e.preventDefault(); result = { person, text: field ? field.value : "" }; d.close(); } },
+        h("h2", null, title), h("div", { class: "person" }, picture(person), h("span", null, h("b", null, person.name || "Name unknown"), steam(person.steamId))),
+        !person.name && h("p", { class: "problem" }, "Steam didn't give us a name. Check the profile before you go on."),
+        h("p", null, consequence(person.name || person.steamId)), field && h("label", null, h("span", null, input), field),
+        h("div", { class: "row" }, h("button", { type: "button", onclick: () => search(typed) }, "Back"), cancel(), yes)));
+      (field || yes).focus();
+    }
+    d.onclose = () => { open = false; resolve(result); };
+    const fill = search();
+    d.showModal();
+    d.querySelector("input").focus();
+    get("admin/people").then(all => { people = all.sort((a, b) => (b.mods.length > 0) - (a.mods.length > 0) || (a.name || a.steamId).localeCompare(b.name || b.steamId)); if (open) fill(); }).catch(x => { if (open) toast(x.message, true); });
+  });
+}
+
 // ---- Writing numbers and times ----
 
 const whole = n => Math.round(n).toLocaleString("en-US");
@@ -93,7 +144,7 @@ function duration(sec) {
 }
 const steam = (id, names) => h("a", { href: "https://steamcommunity.com/profiles/" + id, target: "_blank", rel: "noopener noreferrer", title: id }, names && names[id] || id);
 /** Turns Steam IDs inside a sentence into links. */
-const linked = text => text.split(/(7656119\d{10})/).map((part, i) => i % 2 ? steam(part) : part);
+const linked = text => text.split(/\b(7656\d{13})\b/).map((part, i) => i % 2 ? steam(part) : part);
 
 function status(m) {
   if (m.disabled) return h("span", { class: "chip critical" }, "Disabled");
@@ -294,7 +345,7 @@ async function pageAdminMod(id) {
       m.note && h("p", { class: "quiet" }, m.note),
       h("div", { class: "row" }, !m.approved && !m.requested && button("Approve", "approve", undefined, "Approved."), !m.approved && button("30 more days", "extend", 30),
         m.disabled ? button("Enable", "enable") : h("button", { onclick: async () => { if (await ask("Disable this mod?", "It stops working online right away, for everyone.", "Disable", { danger: true }) !== null) act(true, "disable", m.id); } }, "Disable"),
-        h("button", { onclick: async () => { const v = await ask("Change the author", "This Steam account manages the mod here.", "Save", { input: "Steam ID (17 digits)", value: m.owner }); if (v) act(true, "owner", m.id, v); } }, "Change author"),
+        h("button", { onclick: async () => { const v = await pickPerson("Change the author", name => `${name} will manage ${m.name} here and can see its keys.`, "Make author"); if (v) act(true, "owner", m.id, v.person.steamId, undefined, "Author changed."); } }, "Change author"),
         h("button", { onclick: async () => { const v = await ask("Rename", "Only the name shown here changes.", "Save", { input: "Name", value: m.name }); if (v) act(true, "rename", m.id, v); } }, "Rename"),
         h("button", { onclick: async () => { if (await ask("Remove this mod?", `${m.id} and its keys are gone for good, and it stops working online for everyone.`, "Remove mod", { danger: true }) !== null && await post("admin", { action: "remove", id: m.id }, "Mod removed.")) { await refreshMe(); location.hash = "#admin/mods"; } } }, "Remove")),
       h("h3", null, "Keys"), m.keys.length ? m.keys.map(k => keyRow(m, k, true)) : h("p", { class: "quiet" }, "No keys, so nobody can use this mod."), h("div", { class: "row" }, button("Add a new key", "newkey"))),
@@ -332,8 +383,9 @@ async function pageWarnings() {
         h("td", { class: "act" }, f.seen ? "seen" : h("button", { onclick: () => seen(f) }, "Seen"))))) : h("p", { class: "quiet" }, "No warnings."))];
 }
 async function pageBans() {
-  const { bans, names } = await get("admin/bans"), id = h("input", { required: true, placeholder: "Steam ID (17 digits)", pattern: "7656119[0-9]{10}", inputmode: "numeric" });
-  return [h("h1", null, "Bans"), h("div", { class: "card" }, h("form", { class: "narrow", onsubmit: e => { e.preventDefault(); ban(id.value.trim()); } }, h("label", null, h("span", null, "Ban someone who is not online"), id), h("button", null, "Ban"))),
+  const { bans, names } = await get("admin/bans");
+  const add = async () => { const v = await pickPerson("Ban someone", name => `${name} is removed now and can't use any mod's networking until you lift the ban.`, "Ban", { danger: true, input: "Reason (the player sees it)" }); if (v) act(true, "ban", v.person.steamId, v.text, undefined, "Banned."); };
+  return [h("div", { class: "head" }, h("h1", null, "Bans"), h("button", { class: "push", onclick: add }, "Ban someone")),
     h("div", { class: "card scroll" }, bans.length ? h("table", null, h("tr", null, h("th", null, "Player"), h("th", null, "Reason"), h("th")), bans.map(b => h("tr", null, h("td", null, steam(b.steamId, names), h("div", { class: "quiet small" }, b.steamId)), h("td", null, b.reason || "–"),
       h("td", { class: "act" }, h("button", { onclick: () => act(true, "unban", b.steamId, undefined, undefined, "Ban lifted.") }, "Lift ban"))))) : h("p", { class: "quiet" }, "Nobody is banned."))];
 }

@@ -20,6 +20,8 @@ public sealed class Settings
     public string Admins { get; set; }
     /// <summary>Where the web page sends people to sign in, and checks that they did.</summary>
     public string SteamLoginUrl { get; set; } = "https://steamcommunity.com/openid/login";
+    /// <summary>Where names, pictures and custom URL names of Steam accounts are looked up.</summary>
+    public string SteamApiUrl { get; set; } = "https://api.steampowered.com";
     /// <summary>Mods without approval that one author can have.</summary>
     public int DevModsPerAuthor { get; set; } = 3;
     /// <summary>Raises a warning when the whole relay sends more than this.</summary>

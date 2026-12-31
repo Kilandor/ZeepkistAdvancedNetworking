@@ -20,6 +20,7 @@ public sealed class WebPanel
     private readonly WebLogin login;
     private readonly WebSessions sessions;
     private readonly SteamNames names;
+    private readonly WebPeople people;
     private readonly bool secure;
     private readonly string sessionCookie, stateCookie;
     private readonly ConcurrentDictionary<string, (long minute, int count)> asked = new();
@@ -28,7 +29,7 @@ public sealed class WebPanel
     {
         this.settings = settings; this.relay = relay; this.store = store; this.warnings = warnings; this.log = log;
         foreach (string id in (settings.Admins ?? "").Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries))
-            if (ulong.TryParse(id, out ulong admin) && admin >= 76561190000000000) admins.Add(admin); else log.LogError("Admins has something that is not a Steam ID.");
+            if (ulong.TryParse(id, out ulong admin) && ModActions.IsPerson(admin)) admins.Add(admin); else log.LogError("Admins has something that is not a Steam ID.");
 
         if (string.IsNullOrWhiteSpace(settings.PublicUrl)) { log.LogInformation("The web page is off, because PublicUrl is not set."); return; }
         if (!Uri.TryCreate(settings.PublicUrl, UriKind.Absolute, out Uri url) || !(url.Scheme == "https" || (url.Scheme == "http" && url.IsLoopback)))
@@ -42,7 +43,8 @@ public sealed class WebPanel
         stateCookie = secure ? "__Host-zan-login" : "zan-login";
         login = new WebLogin(settings, publicUrl, log);
         sessions = new WebSessions(settings.DataFolder, log);
-        names = new SteamNames(steam.Key, log);
+        names = new SteamNames(steam.Key, settings.SteamApiUrl, log);
+        people = new WebPeople(settings.DataFolder, sessions.SignedIn(), log);
         if (admins.Count == 0) log.LogWarning("The web page has no admin yet. Set Zan__Admins to your Steam ID.");
 
         app.MapGet("/", () => Results.Redirect("/panel/"));
@@ -73,6 +75,17 @@ public sealed class WebPanel
             var bans = store.Data.Bans;
             return new { bans = bans.Select(b => new { steamId = b.SteamId.ToString(), b.Reason }), names = await names.Get(bans.Select(b => b.SteamId)) };
         });
+        Get(app, "admin/people", true, async (_, _) =>
+        {
+            var mods = store.Data.Mods.Where(m => m.Owner != 0).ToLookup(m => m.Owner.ToString(), m => m.Name ?? m.Id);
+            var found = await names.People(mods.Select(m => ulong.Parse(m.Key)).Concat(admins).Concat(people.Latest(300)));
+            return found.Select(p => new { p.SteamId, p.Name, p.Avatar, mods = mods[p.SteamId] });
+        });
+        Get(app, "admin/find", true, async (c, _) =>
+        {
+            var (person, problem) = await names.Find(c.Request.Query["who"]);
+            return person ?? (object)Problem(404, problem);
+        });
         Post(app, "logout", false, (c, _, _) => { sessions.Remove(c.Request.Cookies[sessionCookie]); c.Response.Cookies.Delete(sessionCookie, Cookie(null)); return Task.FromResult<string>(null); });
         Post(app, "mods", false, AuthorAction);
         Post(app, "admin", true, AdminAction);
@@ -83,7 +96,7 @@ public sealed class WebPanel
     private static void Headers(HttpContext c)
     {
         IHeaderDictionary h = c.Response.Headers;
-        h.ContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        h.ContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: https://*.steamstatic.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
         h.XContentTypeOptions = "nosniff";
         h.XFrameOptions = "DENY";
         h["Referrer-Policy"] = "same-origin";
@@ -180,6 +193,7 @@ public sealed class WebPanel
         if (!admins.Contains(steamId) && store.FindBan(steamId) != null) return Results.Redirect("/panel/#error=banned");
         sessions.Remove(c.Request.Cookies[sessionCookie]);
         c.Response.Cookies.Append(sessionCookie, sessions.Create(steamId), Cookie(WebSessions.Lifetime));
+        people.Add(steamId);
         if (admins.Contains(steamId)) Audit(steamId, "signed in as admin");
         return Results.Redirect("/panel/");
     }
@@ -271,7 +285,7 @@ public sealed class WebPanel
                 problem = !ulong.TryParse(r.Id, out ulong kicked) ? "That is not a Steam ID." : await relay.Kick(kicked) ? null : "This player is no longer online.";
                 break;
             case "ban" or "unban":
-                if (!ulong.TryParse(r.Id?.Trim(), out ulong id) || id < 76561190000000000) return "That is not a Steam ID. It has 17 digits and starts with 7656119.";
+                if (!ulong.TryParse(r.Id?.Trim(), out ulong id) || !ModActions.IsPerson(id)) return "That is not a Steam ID. It has 17 digits.";
                 if (r.Action == "ban" && admins.Contains(id)) return "An admin can't be banned.";
                 problem = await relay.Change(data =>
                 {

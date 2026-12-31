@@ -18,7 +18,7 @@ public sealed partial class WebLogin(Settings settings, string publicUrl, ILogge
     private readonly ConcurrentDictionary<string, DateTime> used = new();
     private readonly SemaphoreSlim calls = new(5);
 
-    [GeneratedRegex(@"\Ahttps?://steamcommunity\.com/openid/id/(7656119[0-9]{10})\z")]
+    [GeneratedRegex(@"\Ahttps?://steamcommunity\.com/openid/id/([0-9]{17})\z")]
     private static partial Regex SteamIdentity();
 
     private string ReturnTo(string state) => $"{publicUrl}/api/web/login/return?state={state}";
@@ -48,7 +48,7 @@ public sealed partial class WebLogin(Settings settings, string publicUrl, ILogge
         if (Field("ns") != Ns || Field("mode") != "id_res" || Field("op_endpoint") != settings.SteamLoginUrl || Field("return_to") != ReturnTo(state)
             || Field("claimed_id") != Field("identity") || MustBeSigned.Any(f => !signed.Contains(f))) return refused;
         Match who = SteamIdentity().Match(Field("claimed_id"));
-        if (!who.Success) return refused;
+        if (!who.Success || !ModActions.IsPerson(ulong.Parse(who.Groups[1].Value))) return refused;
 
         string nonce = Field("response_nonce");
         DateTime now = DateTime.UtcNow;
@@ -119,6 +119,8 @@ public sealed class WebSessions
         lock (entries) return entries.TryGetValue(Hash(token), out Entry e) && e.Expires > DateTime.UtcNow ? e.SteamId : 0;
     }
 
+    public ulong[] SignedIn() { lock (entries) return entries.Values.Select(e => e.SteamId).Distinct().ToArray(); }
+
     public void Remove(string token)
     {
         if (string.IsNullOrEmpty(token) || token.Length > 100) return;
@@ -137,31 +139,120 @@ public sealed class WebSessions
     }
 }
 
-/// <summary>Looks up the names of Steam accounts, so the page doesn't only show numbers.</summary>
-public sealed class SteamNames(string key, ILogger log)
+/// <summary>Everyone who ever signed in, so an admin can pick them from a list.</summary>
+public sealed class WebPeople
+{
+    private const int Most = 5000;
+    private readonly string file;
+    private readonly ILogger log;
+    private readonly Dictionary<ulong, DateTime> people = [];
+
+    /// <param name="signedIn">People from before this list existed.</param>
+    public WebPeople(string folder, IEnumerable<ulong> signedIn, ILogger log)
+    {
+        this.log = log;
+        file = Path.Combine(folder, "web-people.json");
+        try { if (File.Exists(file)) people = JsonSerializer.Deserialize<Dictionary<ulong, DateTime>>(File.ReadAllText(file)) ?? []; }
+        catch (Exception e) when (e is IOException or JsonException) { log.LogWarning("web-people.json can't be read."); }
+        foreach (ulong id in signedIn) people.TryAdd(id, DateTime.UtcNow);
+    }
+
+    public void Add(ulong steamId)
+    {
+        lock (people)
+        {
+            people[steamId] = DateTime.UtcNow;
+            if (people.Count > Most) people.Remove(people.MinBy(p => p.Value).Key);
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                File.WriteAllText(file + ".new", JsonSerializer.Serialize(people));
+                File.Move(file + ".new", file, true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.LogWarning("Can't write web-people.json: {Error}", e.Message); }
+        }
+    }
+
+    /// <summary>The ones who signed in last come first.</summary>
+    public ulong[] Latest(int most) { lock (people) return people.OrderByDescending(p => p.Value).Take(most).Select(p => p.Key).ToArray(); }
+}
+
+public sealed record SteamPerson(string SteamId, string Name, string Avatar);
+
+/// <summary>Looks up Steam accounts, so the page doesn't only show numbers.</summary>
+public sealed partial class SteamNames(string key, string api, ILogger log)
 {
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(5) };
-    private readonly ConcurrentDictionary<ulong, (string name, DateTime until)> known = new();
+    private readonly ConcurrentDictionary<ulong, (string name, string avatar, DateTime until)> known = new();
 
-    public async Task<Dictionary<string, string>> Get(IEnumerable<ulong> ids)
+    [GeneratedRegex(@"\A(?:https?://)?(?:www\.)?steamcommunity\.com/(profiles|id)/([^/?#\s]+)(?:[/?#]\S*)?\z", RegexOptions.IgnoreCase)]
+    private static partial Regex Link();
+    [GeneratedRegex(@"\A[A-Za-z0-9_-]{2,32}\z")]
+    private static partial Regex CustomName();
+
+    public async Task<Dictionary<string, string>> Get(IEnumerable<ulong> ids) => (await People(ids)).Where(p => p.Name != null).ToDictionary(p => p.SteamId, p => p.Name);
+
+    /// <summary>In the same order. The name is null when it isn't known.</summary>
+    public async Task<List<SteamPerson>> People(IEnumerable<ulong> ids)
     {
-        ulong[] all = ids.Where(i => i >= 76561190000000000).Distinct().ToArray();
+        ulong[] all = ids.Where(ModActions.IsPerson).Distinct().ToArray();
         DateTime now = DateTime.UtcNow;
         if (known.Count > 20_000) known.Clear();
         ulong[] missing = all.Where(i => !known.TryGetValue(i, out var k) || k.until < now).Take(500).ToArray();
-        if (!string.IsNullOrEmpty(key))
-            foreach (ulong[] part in missing.Chunk(100))
-            {
-                foreach (ulong id in part) known[id] = (known.TryGetValue(id, out var old) ? old.name : null, now.AddMinutes(5)); // not again right away when it fails
-                try
-                {
-                    using JsonDocument json = JsonDocument.Parse(await http.GetStringAsync($"https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/?key={key}&steamids={string.Join(',', part)}"));
-                    foreach (JsonElement p in json.RootElement.GetProperty("response").GetProperty("players").EnumerateArray())
-                        if (ulong.TryParse(p.GetProperty("steamid").GetString(), out ulong id)) known[id] = (p.GetProperty("personaname").GetString(), now.AddHours(12));
-                }
-                // The message could hold the address with the key.
-                catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException or KeyNotFoundException or InvalidOperationException) { log.LogWarning("Steam names can't be read: {Error}", e.GetType().Name); break; }
-            }
-        return all.Where(i => known.TryGetValue(i, out var k) && k.name != null).ToDictionary(i => i.ToString(), i => known[i].name);
+        foreach (ulong[] part in missing.Chunk(100)) if (!await Load(part)) break;
+        return all.Select(Known).ToList();
+    }
+
+    private SteamPerson Known(ulong id) { known.TryGetValue(id, out var k); return new SteamPerson(id.ToString(), k.name, k.avatar); }
+
+    /// <summary>False when Steam didn't answer.</summary>
+    private async Task<bool> Load(ulong[] part)
+    {
+        DateTime now = DateTime.UtcNow;
+        foreach (ulong id in part) known[id] = known.TryGetValue(id, out var old) ? (old.name, old.avatar, now.AddMinutes(5)) : (null, null, now.AddMinutes(5)); // not again right away when it fails
+        using JsonDocument json = await Ask($"GetPlayerSummaries/v2/?steamids={string.Join(',', part)}");
+        if (json == null) return false;
+        try
+        {
+            foreach (JsonElement p in json.RootElement.GetProperty("response").GetProperty("players").EnumerateArray())
+                if (ulong.TryParse(p.GetProperty("steamid").GetString(), out ulong id))
+                    known[id] = (p.GetProperty("personaname").GetString(), p.TryGetProperty("avatarmedium", out JsonElement a) ? Picture(a.GetString()) : null, now.AddHours(12));
+            return true;
+        }
+        catch (Exception e) when (e is KeyNotFoundException or InvalidOperationException) { log.LogWarning("Steam's answer about names can't be read."); return false; }
+    }
+
+    /// <summary>Only pictures from Steam, the page's security policy blocks everything else as well.</summary>
+    private static string Picture(string url) => Uri.TryCreate(url, UriKind.Absolute, out Uri u) && u.Scheme == "https" && u.Host.EndsWith(".steamstatic.com", StringComparison.OrdinalIgnoreCase) ? url : null;
+
+    private async Task<JsonDocument> Ask(string what)
+    {
+        if (string.IsNullOrEmpty(key)) return null;
+        try { return JsonDocument.Parse(await http.GetStringAsync($"{api}/ISteamUser/{what}&key={key}")); }
+        // The message could hold the address with the key.
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or JsonException) { log.LogWarning("Steam accounts can't be looked up: {Error}", e.GetType().Name); return null; }
+    }
+
+    /// <summary>Finds one account from a Steam ID, a profile link or a custom URL name.</summary>
+    public async Task<(SteamPerson person, string problem)> Find(string text)
+    {
+        text = text?.Trim() ?? "";
+        const string down = "Steam can't be reached right now. Use the 17-digit Steam ID, or try again later.";
+        Match link = Link().Match(text);
+        bool custom = link.Success && link.Groups[1].Value.Equals("id", StringComparison.OrdinalIgnoreCase);
+        if (link.Success) text = link.Groups[2].Value;
+        if (!custom && ulong.TryParse(text, out ulong id) && ModActions.IsPerson(id))
+        {
+            // Without Steam the ID can still be used, and the page says that the name is missing.
+            bool answered = await Load([id]);
+            SteamPerson person = Known(id);
+            return answered && person.Name == null ? (null, "Steam has no account with this ID.") : (person, null);
+        }
+        if ((link.Success && !custom) || !CustomName().IsMatch(text)) return (null, "Enter a Steam ID with 17 digits, a link to a Steam profile, or the custom name from such a link.");
+        using JsonDocument json = await Ask($"ResolveVanityURL/v1/?vanityurl={Uri.EscapeDataString(text)}");
+        if (json == null) return (null, down);
+        if (!json.RootElement.TryGetProperty("response", out JsonElement r) || !r.TryGetProperty("steamid", out JsonElement found) || !ulong.TryParse(found.GetString(), out id) || !ModActions.IsPerson(id))
+            return (null, $"No Steam profile has the custom URL name \"{text}\". That name can differ from the one shown in game, so a link to the profile works best.");
+        return await Load([id]) ? (Known(id), null) : (null, down);
     }
 }
