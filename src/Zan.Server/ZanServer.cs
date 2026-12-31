@@ -53,7 +53,8 @@ public sealed class ZanServer : IAsyncDisposable
         app.UseForwardedHeaders();
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
         app.MapGet("/", () => "Zeepkist Advanced Networking");
-        app.MapGet("/api/health", () => Results.Json(new { ok = true, protocol = Wire.Version, players = relay.SessionCount }));
+        DateTime started = DateTime.UtcNow;
+        app.MapGet("/api/health", () => Results.Json(new { ok = true, protocol = Wire.Version, players = relay.SessionCount, started }));
         app.MapPost("/api/join", (Delegate)Join);
         app.Map("/api/ws", async c =>
         {

@@ -268,7 +268,12 @@ namespace ZAN.Client
             {
                 if (mine != attempt || step != Step.Linking) { fresh.Close(); return; }
                 link = fresh;
-                if (!ok) { LinkFailed(); return; }
+                if (!ok)
+                {
+                    if (linkFailures < 2) options.Info($"No connection over {(udp ? "UDP" : "WebSocket")}: {fresh.Problem ?? "no answer"}");
+                    LinkFailed();
+                    return;
+                }
                 Go(Step.Greeting);
                 var w = new ZanWriter().Byte((byte)Frame.Hello).ULong(sessionId).Raw(token, 0, 16);
                 lanes.WriteReceived(w);

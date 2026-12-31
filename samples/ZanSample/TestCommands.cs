@@ -26,7 +26,7 @@ namespace ZanSample
             DevLauncherApi.RegisterCommand("zansample.state", m => new
             {
                 connection = Zan.Service.Connection.ToString(), ping = Zan.Service.Ping, status = zan.Status.ToString(), room = room.State.ToString(),
-                players = room.PlayerCount, isHost = room.IsHost, host = room.HostSteamId.ToString(), paused = room.IsPaused, total = Total, position = lastPosition, events = events.ToArray()
+                players = room.PlayerCount, isHost = room.IsHost, host = room.HostSteamId.ToString(), paused = room.IsPaused, total = Total, position = positions.Select(p => p.Key + ": " + p.Value).FirstOrDefault(), events = events.ToArray()
             });
             DevLauncherApi.RegisterCommand("zansample.count", m => { Count(1); return null; });
             DevLauncherApi.RegisterCommand("zansample.position", m => { SendPosition(1, 2, 3); return null; });

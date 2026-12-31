@@ -16,6 +16,8 @@ namespace ZAN.Client
     {
         public Action<Link, byte[]> Received;
         public Action<Link> Lost;
+        /// <summary>Why connecting failed, if known.</summary>
+        public string Problem;
         public abstract bool IsUdp { get; }
         public abstract Task<bool> Connect(int timeoutMs);
         public abstract void Send(byte[] frame);
@@ -53,7 +55,7 @@ namespace ZAN.Client
                 layer.Bind(target, channel);
                 peer = net.Connect(target, UdpSettings.ConnectKey);
             }
-            catch (SocketException) { return false; }
+            catch (SocketException e) { Problem = e.Message; return false; }
             return await Task.WhenAny(connected.Task, Task.Delay(timeoutMs)).ConfigureAwait(false) == connected.Task && connected.Task.Result;
         }
 
@@ -92,7 +94,7 @@ namespace ZAN.Client
         {
             using (var timeout = new CancellationTokenSource(timeoutMs))
                 try { await socket.ConnectAsync(address, timeout.Token).ConfigureAwait(false); }
-                catch (Exception) { return false; }
+                catch (Exception e) { Problem = e.GetBaseException().Message; return false; }
             new Thread(SendLoop) { IsBackground = true, Name = "ZAN WebSocket" }.Start();
             _ = Task.Run(ReceiveLoop);
             return true;

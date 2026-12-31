@@ -11,6 +11,6 @@ dotnet publish src/Zan.Server -c Release --os linux --arch x64 --no-self-contain
 Mount a folder on `/data`, and use the host's network so UDP reaches the server directly.
 
 - Settings are in `appsettings.json`, or environment variables such as `Zan__UdpPort`.
-- Players use UDP (port 443 by default). The join and the fallback use HTTPS: put a web server with a certificate in front of `HttpUrl`, and let it pass WebSockets on `/api/ws` and set `X-Forwarded-For`.
+- Players use UDP (port 443 by default). The join and the fallback use HTTPS: put a web server with a certificate in front of `HttpUrl`, and let it pass WebSockets on `/api/ws` and set `X-Forwarded-For`. HestiaCP hides the `Upgrade` header by default, so nginx needs `proxy_pass_header Upgrade;` there.
 - `mods.json` in the data folder holds mods, keys and bans, `warnings.log` everything unusual, and `stats.json` the usage.
 - `docker exec zan dotnet zan-server.dll help` lists the commands for mods, keys, limits and bans. They work while the server runs.
