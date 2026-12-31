@@ -34,6 +34,8 @@ namespace ZAN.Mod
             const string about = " 0, 0 is the top left of the screen and 1, 1 the bottom right. You can also drag it while the cursor shows.";
             ConfigEntry<Vector2> pingPlace = config.Bind("2. Display", "Ping position", Vector2.zero, "Where your ping shows." + about);
             ConfigEntry<Vector2> statsPlace = config.Bind("2. Display", "Network stats position", Vector2.zero, "Where the network stats show." + about);
+            ConfigEntry<bool> reset = config.Bind("2. Display", "Reset window positions", false, "[Button] Puts your ping and the network stats back where they were at first.");
+            reset.SettingChanged += (_, __) => { pingPlace.Value = (Vector2)pingPlace.DefaultValue; statsPlace.Value = (Vector2)statsPlace.DefaultValue; };
             // The stats include the ping.
             pingWindow = new ZeepWindow("ZAN ping", pingPlace, 0.25f, () => ping.Value && !stats.Value, FillPing, log);
             statsWindow = new ZeepWindow("ZAN network stats", statsPlace, 0.5f, () => stats.Value, FillStats, log);

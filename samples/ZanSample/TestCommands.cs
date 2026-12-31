@@ -40,6 +40,17 @@ namespace ZanSample
             DevLauncherApi.RegisterCommand("zansample.gamefeed", m => { room.LatestReceived += GameFeed; return null; });
             DevLauncherApi.RegisterCommand("zansample.latency", m => { showLatency.Value = (bool)m["on"]; var c = new WindowContent(); FillLatency(c); return c.Items.Where(i => i.Text != null).GroupBy(i => i.Area.y).Select(g => string.Join(" | ", g.Select(i => i.Text))).ToArray(); }, "on");
             DevLauncherApi.RegisterCommand("zansample.box", m => { showBox.Value = (bool)m["on"]; return null; }, "on");
+            // Moves every window of a mod away and presses its reset button, like the mod settings do.
+            DevLauncherApi.RegisterCommand("zansample.resetwindows", m =>
+            {
+                var all = BepInEx.Bootstrap.Chainloader.PluginInfos[(string)m["mod"]].Instance.Config;
+                var places = all.Select(e => e.Value).OfType<BepInEx.Configuration.ConfigEntry<UnityEngine.Vector2>>().ToArray();
+                foreach (var p in places) p.Value = new UnityEngine.Vector2(0.4f, 0.6f);
+                var button = (BepInEx.Configuration.ConfigEntry<bool>)all.Single(e => e.Key.Key == "Reset window positions").Value;
+                string moved = string.Join(" ", places.Select(p => p.Value));
+                button.Value = !button.Value;
+                return new { moved, after = string.Join(" ", places.Select(p => p.Definition.Key + " " + p.Value)) };
+            }, "mod");
             // What the game itself hears when a player goes into photo mode or comes back.
             DevLauncherApi.RegisterCommand("zansample.photomode", m =>
             {

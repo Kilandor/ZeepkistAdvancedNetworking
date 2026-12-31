@@ -27,7 +27,8 @@ namespace ZanSample
         {
             showLatency = Config.Bind("Latency", "Show latency test", false, "Shows a list of the other players, with how many milliseconds their updates take to the server, to you, and until you see them. A ! means late or lost updates. BepInEx/ZAN.log has more numbers.");
             latencyKey = Config.Bind("Latency", "Latency test key", KeyCode.PageUp, "Shows or hides the latency test.");
-            latencyList = new ZeepWindow("ZAN sample latency", Config.Bind("Latency", "Position", new Vector2(0.25f, 0), "Where the list is" + PositionHelp), 0.5f, () => showLatency.Value, FillLatency, Logger);
+            latencyPlace = Config.Bind("Latency", "Position", new Vector2(0.25f, 0), "Where the list is" + PositionHelp);
+            latencyList = new ZeepWindow("ZAN sample latency", latencyPlace, 0.5f, () => showLatency.Value, FillLatency, Logger);
             room.LatestReceived += OnStamp;
             room.PlayerLeft += player => latencies.Remove(player);
             room.Closed += _ => latencies.Clear();

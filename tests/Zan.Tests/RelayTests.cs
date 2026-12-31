@@ -379,6 +379,98 @@ public class RelayTests
     }
 
     [Fact]
+    public async Task OnlyTheRealHostGetsTheRoomBack()
+    {
+        await using World w = await World.Start();
+        Player a = w.Add(1).Join(ZanHostMode.AnyPlayer, transfer: true);
+        await w.Until(() => a.Room.IsHost, "host");
+        Player b = w.Add(2).Join(ZanHostMode.AnyPlayer, transfer: true), c = w.Add(3).Join(ZanHostMode.AnyPlayer, transfer: true);
+        await w.Together(a, b, c);
+        w.Players.Remove(a); w.Players.Remove(c);
+        await w.RestartServer();
+        await w.Until(() => b.Room.IsHost && b.Events.Count(e => e == "joined") == 2, "someone else is host meanwhile", 40);
+        await w.RestartServer(); // must not make that one the real host
+        await w.Until(() => b.Room.IsHost && b.Events.Count(e => e == "joined") == 3, "once more", 40);
+        c.Room.GetType().GetProperty("HostSteamId").SetValue(c.Room, 3UL); // a changed client that says it was the host
+        w.Players.Add(c);
+        await w.Until(() => c.Events.Count(e => e == "joined") == 2 && c.Room.PlayerCount == 2, "the cheater is back", 40);
+        await w.For(0.5);
+        Assert.True(b.Room.IsHost);
+        Assert.Equal(2UL, c.Room.HostSteamId);
+        w.Players.Add(a);
+        await w.Until(() => a.Room.IsHost && a.Events.Count(e => e == "joined") == 2 && b.Room.HostSteamId == 1, "the real host is back", 40);
+        // From now on it passes on as always.
+        a.Room.Leave();
+        await w.Until(() => b.Room.IsHost && c.Room.HostSteamId == 2, "passed on");
+    }
+
+    [Theory]
+    [InlineData(true), InlineData(false)]
+    public async Task AHostWhoLeavesDuringARestartPassesOn(bool transfer)
+    {
+        await using World w = await World.Start(s => s.HostReturnSeconds = 2);
+        Player a = w.Add(1).Join(ZanHostMode.AnyPlayer, transfer);
+        await w.Until(() => a.Room.IsHost, "host");
+        Player b = w.Add(2).Join(ZanHostMode.AnyPlayer, transfer);
+        await w.Together(a, b);
+        a.Room.SetState("k", B("v"));
+        await w.Until(() => b.Room.GetState("k") != null, "set");
+        w.Players.Remove(a);
+        await w.RestartServer();
+        await w.Until(() => b.Room.IsHost && b.Events.Count(e => e == "joined") == 2, "back", 40);
+        if (!transfer)
+        {
+            await w.Until(() => b.Events.Contains("closed HostLeft"), "closed, like when the host leaves", 5);
+            return;
+        }
+        await w.For(3.5);
+        w.Players.Add(a);
+        await w.Until(() => a.Events.Count(e => e == "joined") == 2, "the old host is back too late", 40);
+        await w.For(0.3);
+        Assert.Equal(2UL, a.Room.HostSteamId);
+        Assert.NotNull(b.Room.GetState("k"));
+    }
+
+    [Theory]
+    [InlineData(true), InlineData(false)]
+    public async Task AnOldHostsListingStaysReplaced(bool hostAgain)
+    {
+        await using World w = await World.Start(s => s.JoinsPerMinutePerIp = 1000);
+        Player a = w.Add(1).Join(ZanHostMode.GameHost), b = w.Add(2).Join(ZanHostMode.GameHost);
+        await w.Until(() => a.Room.IsHost && b.Room.PlayerCount == 2, "together");
+        async Task<string> Listing() { var list = b.Mod.GetListingsAsync(); await w.Until(() => list.IsCompleted, "listings"); return string.Join(",", (await list).Select(l => System.Text.Encoding.UTF8.GetString(l.Data))); }
+        a.Room.SetListing(B("old"));
+        await w.For(0.3);
+        foreach (Player p in w.Players) p.Core.SetLobby(World.Lobby, 2);
+        await w.Until(() => b.Room.IsHost && a.Room.HostSteamId == 2, "another host");
+        b.Room.SetListing(B("new"));
+        await w.For(0.3);
+        Assert.Equal("new", await Listing());
+        if (hostAgain)
+        {
+            foreach (Player p in w.Players) p.Core.SetLobby(World.Lobby, 1);
+            await w.Until(() => a.Room.IsHost, "the first host again");
+        }
+        await w.RestartServer();
+        await w.Until(() => w.Players.All(p => p.Events.Count(e => e == "joined") == 2) && (hostAgain ? a : b).Room.IsHost, "back", 40);
+        await w.For(0.5);
+        Assert.Equal(hostAgain ? "" : "new", await Listing());
+    }
+
+    [Fact]
+    public async Task ARemovedModsLastUsageCounts()
+    {
+        await using World w = await World.Start();
+        Player a = w.Add(1).Join(), b = w.Add(2).Join();
+        await w.Together(a, b);
+        for (int i = 0; i < 5; i++) a.Say("hi");
+        await w.Until(() => b.Messages.Count == 5, "messages");
+        var relay = (Relay)typeof(ZanServer).GetField("relay", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(w.Server);
+        Assert.Null(await relay.Change(d => { d.Mods.Clear(); return null; }));
+        foreach (string id in new[] { World.ModId, History.Everything }) Assert.InRange((await relay.Usage(id, 1)).Sum(u => u.Messages), 5, 100);
+    }
+
+    [Fact]
     public async Task ANewHostFinishesWhatTheOldOneStartedToRestore()
     {
         await using World w = await World.Start(s => { s.ApprovedLimits.MessagesPerSecond = 20; s.JoinsPerMinutePerIp = 1000; });

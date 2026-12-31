@@ -28,6 +28,7 @@ namespace ZanSample
         private ConfigEntry<bool> showBox;
         private ZeepWindow box;
         private ConfigEntry<KeyCode> countKey, boxKey;
+        private ConfigEntry<Vector2> boxPlace, latencyPlace;
 
         private void Awake()
         {
@@ -38,7 +39,13 @@ namespace ZanSample
             countKey = Config.Bind("General", "Count key", KeyCode.F8, "Adds one to the total everyone sees.");
             showBox = Config.Bind("General", "Show box", false, "Shows the box with the total and the other players' cars.");
             boxKey = Config.Bind("General", "Box key", KeyCode.Home, "Shows or hides the box.");
-            box = new ZeepWindow("ZAN sample", Config.Bind("General", "Box position", new Vector2(0.5f, 0), "Where the box is" + PositionHelp), 0.25f, () => showBox.Value, FillBox, Logger);
+            boxPlace = Config.Bind("General", "Box position", new Vector2(0.5f, 0), "Where the box is" + PositionHelp);
+            Config.Bind("General", "Reset window positions", false, "[Button] Puts the box and the latency test back where they were at first.").SettingChanged += (_, __) =>
+            {
+                boxPlace.Value = (Vector2)boxPlace.DefaultValue;
+                latencyPlace.Value = (Vector2)latencyPlace.DefaultValue;
+            };
+            box = new ZeepWindow("ZAN sample", boxPlace, 0.25f, () => showBox.Value, FillBox, Logger);
             noKey = string.IsNullOrWhiteSpace(key.Value);
             zan = Zan.Register(this, key.Value.Trim());
             zan.StatusChanged += () => OnStatus();

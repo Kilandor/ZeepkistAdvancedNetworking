@@ -114,7 +114,6 @@ public sealed class Member
     public uint Groups;
     /// <summary>Whether the groups were chosen, also to have none, instead of restored.</summary>
     public bool GroupsChosen;
-    public bool WasHost;
     /// <summary>Who has been told that this player is here.</summary>
     public readonly HashSet<Member> KnownTo = [];
     public readonly Dictionary<byte, LatestValue> Latest = [];
@@ -139,6 +138,8 @@ public sealed class Room
     public bool Restored;
     public long CreatedAt = Environment.TickCount64, PausedAt;
     public Member Host;
+    /// <summary>The host from before a relay restart, who gets the room back when returning soon enough. Otherwise 0.</summary>
+    public ulong FormerHost;
     public readonly List<Member> Members = [];
     public readonly SortedDictionary<string, byte[]> State = new(StringComparer.Ordinal);
     /// <summary>Keys that were taken out, so nobody who comes back later restores them.</summary>

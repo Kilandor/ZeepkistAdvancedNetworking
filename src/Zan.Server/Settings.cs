@@ -41,6 +41,9 @@ public sealed class Settings
     /// <summary>After this long a dropped player's session is gone, and an empty room with it.</summary>
     public double ForgetAfterSeconds { get; set; } = 120;
 
+    /// <summary>After a restart of the relay, a room's host gets it back when returning within this time.</summary>
+    public double HostReturnSeconds { get; set; } = 60;
+
     public int JoinsPerMinutePerIp { get; set; } = 20;
     public int SessionsPerIp { get; set; } = 10;
     public int BytesPerSecondPerPlayer { get; set; } = 256 * 1024;

@@ -87,10 +87,14 @@ public sealed class WebSessions
     private readonly string folder, file;
     private readonly ILogger log;
     private readonly Dictionary<string, Entry> entries = [];
+    private readonly Timer retry;
+    private readonly TimeSpan retryAfter;
 
-    public WebSessions(string folder, ILogger log)
+    public WebSessions(string folder, ILogger log, double retrySeconds = 60)
     {
         this.folder = folder; this.log = log;
+        retryAfter = TimeSpan.FromSeconds(retrySeconds);
+        retry = new Timer(_ => { lock (entries) Save(); });
         file = Path.Combine(folder, "web-sessions.json");
         try { if (File.Exists(file)) foreach (Entry e in JsonSerializer.Deserialize<List<Entry>>(File.ReadAllText(file))) entries[e.Hash] = e; }
         catch (Exception e) when (e is IOException or JsonException or ArgumentException) { log.LogWarning("web-sessions.json can't be read, so everyone has to sign in again."); }
@@ -135,7 +139,12 @@ public sealed class WebSessions
             File.WriteAllText(file + ".new", JsonSerializer.Serialize(entries.Values));
             File.Move(file + ".new", file, true);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.LogWarning("Can't write web-sessions.json: {Error}", e.Message); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) 
+        {
+            // Until it is written, a restart would bring back someone who signed out.
+            log.LogWarning("Can't write web-sessions.json, trying again: {Error}", e.Message);
+            retry.Change(retryAfter, Timeout.InfiniteTimeSpan);
+        }
     }
 }
 

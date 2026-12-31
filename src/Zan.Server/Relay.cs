@@ -31,6 +31,11 @@ public sealed partial class Relay : IDisposable
     private readonly Dictionary<ILink, Session> links = [];
     private readonly Dictionary<string, ModStats> stats = [];
 
+    private readonly HostFile hostFile;
+    /// <summary>Hosts from before the restart, of rooms nobody came back to yet.</summary>
+    private readonly Dictionary<(string mod, string lobby, string name), ulong> oldHosts;
+    private bool hostsChanged;
+
     private readonly long startedAt = Environment.TickCount64;
     private long tick;
     private double busyMs;
@@ -40,6 +45,8 @@ public sealed partial class Relay : IDisposable
         this.settings = settings; this.store = store; this.warnings = warnings; this.files = files; this.players = players; this.log = log;
         store.Reload(p => log.LogError("{Problem}", p));
         history = new History(settings.DataFolder, log);
+        hostFile = new HostFile(settings.DataFolder, log);
+        oldHosts = hostFile.Read();
         players.Write("The relay started");
         thread = new Thread(Run) { IsBackground = true, Name = "relay" };
         thread.Start();
@@ -383,6 +390,8 @@ public sealed partial class Relay : IDisposable
         if (room.Host == host) return;
         bool wasPaused = room.IsPaused;
         room.Host = host;
+        if (host?.SteamId == room.FormerHost) room.FormerHost = 0;
+        hostsChanged = true;
         players.Write($"{Describe(room)}: host is {host?.SteamId.ToString() ?? "nobody"}{(room.IsPaused ? ", paused" : "")}");
         if (room.IsPaused && !wasPaused) room.PausedAt = Environment.TickCount64;
         if (host != null) foreach (Member other in room.Members) if (other != host) Introduce(other, host);
@@ -411,7 +420,8 @@ public sealed partial class Relay : IDisposable
         byte mode = r.Byte();
         bool transfer = r.Bool();
         int pauseLimit = r.Int();
-        bool restoring = r.Bool(), wasHost = r.Bool();
+        bool restoring = r.Bool();
+        r.Bool(); // whether the player says it was the host, which only the relay's own file decides
         if (s.Rooms.ContainsKey(handle)) return;
         if (!s.Mods.TryGetValue(slot, out OpenMod mod)) { Refuse(s, handle, why: "The mod is not registered."); return; }
         if (lobbyId == "" || lobbyId != s.LobbyId) { Refuse(s, handle, ZanCloseReason.LeftLobby, "The player is not in that lobby."); return; }
@@ -435,12 +445,14 @@ public sealed partial class Relay : IDisposable
                 PauseLimitSeconds = Math.Max(0, pauseLimit), Restored = restoring, PausedAt = Environment.TickCount64
             };
             lobby.Rooms.Add(room);
+            if (oldHosts.Remove(key, out ulong former) && room.HostMode == ZanHostMode.AnyPlayer && former != s.SteamId) room.FormerHost = former;
+            hostsChanged = true;
         }
         if (room.Members.Count >= Math.Min(room.Limits.RoomPlayers, 250)) { Refuse(s, handle, ZanCloseReason.RoomFull, "The room is full."); return; }
 
         // Numbers go round, so a late packet about someone who left isn't taken for a new player.
         while (room.Members.Any(m => m.Index == room.NextIndex)) room.NextIndex++;
-        var member = new Member { Session = s, Mod = mod, Room = room, Handle = handle, Index = room.NextIndex++, WasHost = restoring && wasHost };
+        var member = new Member { Session = s, Mod = mod, Room = room, Handle = handle, Index = room.NextIndex++ };
         room.Members.Add(member);
         s.Rooms[handle] = member;
         // Whoever opens a room as its host reads that in the answer, and never sees a room without one.
@@ -458,7 +470,7 @@ public sealed partial class Relay : IDisposable
         players.Write($"{s.SteamId} joined {Describe(room)}, {room.Members.Count} players, host {room.Host?.SteamId.ToString() ?? "nobody"}");
         SendCount(room, member);
 
-        bool takesOver = room.Restored && member.WasHost && room.Host is { WasHost: false } && Environment.TickCount64 - room.CreatedAt < 60_000;
+        bool takesOver = restoring && room.FormerHost == s.SteamId;
         if (room.Host == member) return;
         if (room.HostMode == ZanHostMode.AnyPlayer && (room.Host == null || takesOver)) SetHost(room, member);
         else if (room.HostMode == ZanHostMode.GameHost && lobby.Host == s.SteamId) SetHost(room, member);
@@ -516,6 +528,7 @@ public sealed partial class Relay : IDisposable
     private void Forget(Room room)
     {
         rooms.Remove(room.Key);
+        hostsChanged = true;
         if (lobbies.TryGetValue(room.Key.lobby, out Lobby lobby)) lobby.Rooms.Remove(room);
     }
 
@@ -711,9 +724,29 @@ public sealed partial class Relay : IDisposable
                 if (s.LobbyId != "" && s.ReportedHost != 0) { s.ReportedHost = 0; CountHostReports(s.LobbyId); }
             }
         }
+        if (now - startedAt > 600_000 && oldHosts.Count > 0) { oldHosts.Clear(); hostsChanged = true; }
         foreach (Room room in rooms.Values.ToArray())
+        {
+            if (room.FormerHost != 0 && now - room.CreatedAt > settings.HostReturnSeconds * 1000)
+            {
+                // The host left while the relay was away, so the room goes on like after any other host who leaves.
+                players.Write($"{Describe(room)}: {room.FormerHost} did not come back as its host");
+                room.FormerHost = 0;
+                hostsChanged = true;
+                if (room.Restored && !room.HostTransfer) { Close(room, ZanCloseReason.HostLeft, "The host left."); continue; }
+            }
             if (room.IsPaused && room.PauseLimitSeconds > 0 && now - room.PausedAt > room.PauseLimitSeconds * 1000L)
                 Close(room, ZanCloseReason.PauseLimit, "The room was paused for too long.");
+        }
+        SaveHosts();
+    }
+
+    private void SaveHosts()
+    {
+        if (!hostsChanged) return;
+        hostsChanged = !hostFile.Write(rooms.Values.Where(r => r.HostMode == ZanHostMode.AnyPlayer && r.Host != null)
+            .Select(r => new HostFile.Entry(r.Key.mod, r.Key.lobby, r.Key.name, r.FormerHost != 0 ? r.FormerHost : r.Host.SteamId))
+            .Concat(oldHosts.Select(o => new HostFile.Entry(o.Key.mod, o.Key.lobby, o.Key.name, o.Value))));
     }
 
     /// <summary>Brings players who are already online in line with changed mods and bans.</summary>
@@ -743,6 +776,7 @@ public sealed partial class Relay : IDisposable
         }
         foreach (Room room in rooms.Values)
             if (store.FindMod(room.Record.Id) is { } mod) { room.Record = mod; room.Limits = mod.LimitsFrom(settings); }
+        CountRemovedMods();
     }
 
     private sealed class ModStats { public long BytesIn, BytesOut, MessagesIn, Dropped; }
@@ -792,6 +826,7 @@ public sealed partial class Relay : IDisposable
         stopping = true;
         inbox.CompleteAdding();
         thread.Join(2000);
+        SaveHosts();
         history.Save();
         warnings.Save();
         players.Write("The relay stopped");

@@ -393,6 +393,25 @@ public class WebTests
     }
 
     [Fact]
+    public async Task SigningOutIsSavedOnceThatWorksAgain()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "zan-tests", Guid.NewGuid().ToString("N"));
+        var log = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+        var sessions = new WebSessions(folder, log, 0.2);
+        string token = sessions.Create(Author);
+        Assert.Equal(Author, new WebSessions(folder, log).Find(token));
+        string block = Path.Combine(folder, "web-sessions.json.new");
+        Directory.CreateDirectory(block); // can't be written
+        sessions.Remove(token);
+        await Task.Delay(500);
+        Assert.Equal(Author, new WebSessions(folder, log).Find(token));
+        Directory.Delete(block);
+        for (int i = 0; i < 50 && new WebSessions(folder, log).Find(token) != 0; i++) await Task.Delay(100);
+        Assert.Equal(0UL, new WebSessions(folder, log).Find(token));
+        Directory.Delete(folder, true);
+    }
+
+    [Fact]
     public void HistoryAddsUp()
     {
         string folder = Path.Combine(Path.GetTempPath(), "zan-tests", Guid.NewGuid().ToString("N"));

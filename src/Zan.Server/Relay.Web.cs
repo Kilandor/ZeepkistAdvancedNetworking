@@ -23,13 +23,10 @@ public sealed partial class Relay
         long allIn = 0, allOut = 0, allMessages = 0, allDropped = 0;
         foreach (ModRecord mod in store.Data.Mods)
         {
-            ModStats now = Stats(mod);
-            if (!measured.TryGetValue(mod.Id, out ModStats before)) measured[mod.Id] = before = new ModStats();
-            long bytesIn = now.BytesIn - before.BytesIn, bytesOut = now.BytesOut - before.BytesOut, messages = now.MessagesIn - before.MessagesIn, dropped = now.Dropped - before.Dropped;
-            before.BytesIn = now.BytesIn; before.BytesOut = now.BytesOut; before.MessagesIn = now.MessagesIn; before.Dropped = now.Dropped;
-            allIn += bytesIn; allOut += bytesOut; allMessages += messages; allDropped += dropped;
+            ModStats used = NewUse(mod.Id);
+            allIn += used.BytesIn; allOut += used.BytesOut; allMessages += used.MessagesIn; allDropped += used.Dropped;
             int players = PlayersOf(mod.Id);
-            UsageHour hour = history.Add(mod.Id, players, messages, bytesIn, bytesOut, dropped);
+            UsageHour hour = history.Add(mod.Id, players, used.MessagesIn, used.BytesIn, used.BytesOut, used.Dropped);
             if (hour == null) continue;
 
             int most = mod.LimitsFrom(settings).TotalPlayers;
@@ -45,6 +42,27 @@ public sealed partial class Relay
         while (live.Count > 360) live.Dequeue();
         double mbit = allOut * 8 / seconds / 1_000_000;
         if (mbit > settings.HighTrafficMbit) warnings.Raise("traffic", $"The relay sends {Math.Round(mbit)} Mbit/s, above the warning level of {settings.HighTrafficMbit}.");
+    }
+
+    /// <summary>What a mod used since the last call.</summary>
+    private ModStats NewUse(string modId)
+    {
+        ModStats before = measured.GetValueOrDefault(modId) ?? new ModStats(), now = stats.GetValueOrDefault(modId) ?? new ModStats();
+        measured[modId] = new ModStats { BytesIn = now.BytesIn, BytesOut = now.BytesOut, MessagesIn = now.MessagesIn, Dropped = now.Dropped };
+        return new ModStats { BytesIn = now.BytesIn - before.BytesIn, BytesOut = now.BytesOut - before.BytesOut, MessagesIn = now.MessagesIn - before.MessagesIn, Dropped = now.Dropped - before.Dropped };
+    }
+
+    /// <summary>Adds what removed mods used since the last measurement, which only looks at the ones that exist.</summary>
+    private void CountRemovedMods()
+    {
+        foreach (string id in stats.Keys.Where(id => store.FindMod(id) == null).ToArray())
+        {
+            ModStats used = NewUse(id);
+            history.Add(id, 0, used.MessagesIn, used.BytesIn, used.BytesOut, used.Dropped);
+            history.Add(History.Everything, 0, used.MessagesIn, used.BytesIn, used.BytesOut, used.Dropped);
+            stats.Remove(id);
+            measured.Remove(id);
+        }
     }
 
     private int PlayersOf(string modId) => sessions.Values.Count(s => !s.IsLost && s.Mods.Values.Any(o => o.Record.Id == modId));
