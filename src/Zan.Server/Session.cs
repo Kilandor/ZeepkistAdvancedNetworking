@@ -112,6 +112,8 @@ public sealed class Member
     /// <summary>Short number for the player within the room.</summary>
     public byte Index;
     public uint Groups;
+    /// <summary>Whether the groups were chosen, also to have none, instead of restored.</summary>
+    public bool GroupsChosen;
     public bool WasHost;
     /// <summary>Who has been told that this player is here.</summary>
     public readonly HashSet<Member> KnownTo = [];
@@ -143,8 +145,6 @@ public sealed class Room
     public readonly List<string> Deleted = [];
     /// <summary>The list above got too long. From then on nothing is restored, since it could be something old.</summary>
     public bool DeletedIsCut;
-    /// <summary>Whose groups were chosen, also to have none, instead of restored.</summary>
-    public readonly HashSet<ulong> GroupsChosen = [];
     public int StateBytes;
     public byte[] Listing;
     /// <summary>Whether a player chose the listing, or to have none, instead of restoring it.</summary>

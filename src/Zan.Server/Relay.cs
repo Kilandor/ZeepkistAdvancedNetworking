@@ -598,8 +598,8 @@ public sealed partial class Relay : IDisposable
         Member member = room.Members.Find(m => m.SteamId == steamId);
         if (member == null) return;
         bool restoring = r.Remaining > 0 && r.Bool();
-        if (restoring && (member.Groups != 0 || room.GroupsChosen.Contains(steamId))) return; // someone else was faster
-        if (!restoring) room.GroupsChosen.Add(steamId);
+        if (restoring && (member.Groups != 0 || member.GroupsChosen)) return; // someone else was faster
+        member.GroupsChosen |= !restoring;
         if (member.Groups == mask) return;
         member.Groups = mask;
         member.BundledUpTo = 0;

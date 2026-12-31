@@ -552,6 +552,28 @@ public class RelayTests
     }
 
     [Fact]
+    public async Task ALostPlayerGetsItsGroupsBack()
+    {
+        await using World w = await World.Start(s => { s.LostAfterSeconds = 2; s.ForgetAfterSeconds = 60; });
+        Player a = w.Add(1).Join(), b = w.Add(2).Join();
+        await w.Together(a, b);
+        b.Room.SetGroups(2, 2);
+        await w.Until(() => b.Room.MyGroups == 2, "set");
+        w.Players.Remove(b); // it loses its connection and stands still for a while
+        object link = b.Core.GetType().GetField("link", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(b.Core);
+        link.GetType().GetMethod("Close").Invoke(link, null);
+        await w.Until(() => a.Room.PlayerCount == 1, "left after a while", 15);
+        w.Players.Add(b);
+        // Closing it here doesn't count as losing it, so say so.
+        b.Core.GetType().GetMethod("LinkFailed", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(b.Core, null);
+        await w.Until(() => b.Events.Count(e => e == "joined") == 2, "back", 20);
+        await w.For(0.5);
+        Assert.Equal(2u, b.Room.MyGroups);
+        a.Say("to two", ZanTarget.Groups(2));
+        await w.Until(() => b.Got == "1:to two", "message");
+    }
+
+    [Fact]
     public async Task StrangersGetNoAnswer()
     {
         await using World w = await World.Start();
