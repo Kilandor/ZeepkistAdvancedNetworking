@@ -94,17 +94,25 @@ namespace ZAN.Client
             string messageBefore = StatusMessage;
             Status = problem == null ? ZanModStatus.Accepted : ZanModStatus.Refused;
             StatusMessage = problem;
+            bool first = !answered;
             answered = true;
             if (problem == null)
             {
+                ZanLimits old = Limits;
                 Limits = new ZanLimits
                 {
                     RoomPlayers = r.Int(), MessagesPerSecond = r.Int(), LatestPerSecond = r.Int(), BytesPerSecond = r.Int(), MessageBytes = r.Int(),
                     StateBytes = r.Int(), ListingBytes = r.Int(), LatestBytes = Wire.MaxLatest
                 };
-                Messages = new Bucket(Limits.MessagesPerSecond);
-                Latest = new Bucket(Limits.LatestPerSecond);
-                Bytes = new Bucket(Limits.BytesPerSecond, atLeast: Math.Max(Limits.StateBytes, Limits.MessageBytes) + 1024);
+                // The relay goes on counting when it repeats its answer, so this side has to as well.
+                bool same = !first && old != null && old.MessagesPerSecond == Limits.MessagesPerSecond && old.LatestPerSecond == Limits.LatestPerSecond
+                    && old.BytesPerSecond == Limits.BytesPerSecond && old.StateBytes == Limits.StateBytes && old.MessageBytes == Limits.MessageBytes;
+                if (!same)
+                {
+                    Messages = new Bucket(Limits.MessagesPerSecond);
+                    Latest = new Bucket(Limits.LatestPerSecond);
+                    Bytes = new Bucket(Limits.BytesPerSecond, atLeast: Math.Max(Limits.StateBytes, Limits.MessageBytes) + 1024);
+                }
             }
             else Core.Options.Warn($"{Id} {version} was refused by the relay: {problem}");
             if (Status == before && StatusMessage == messageBefore) return;

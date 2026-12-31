@@ -139,6 +139,8 @@ public sealed class Room
     public Member Host;
     public readonly List<Member> Members = [];
     public readonly SortedDictionary<string, byte[]> State = new(StringComparer.Ordinal);
+    /// <summary>Taken out since the relay restarted, so nobody who comes back later restores it.</summary>
+    public readonly HashSet<string> Deleted = [];
     public int StateBytes;
     public byte[] Listing;
     public byte NextIndex;

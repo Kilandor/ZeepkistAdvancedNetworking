@@ -17,8 +17,10 @@ namespace ZAN.Client
         /// <summary>What a room looked like before the relay lost it, so it can be put back.</summary>
         private sealed class Backup
         {
-            /// <summary>What is not back yet. Everything that was seen again or changed since then is taken out.</summary>
+            /// <summary>What the relay hasn't confirmed yet. Everything that was seen again or changed since then is taken out.</summary>
             public Dictionary<string, byte[]> State;
+            /// <summary>Those that are on their way.</summary>
+            public readonly HashSet<string> Sent = new HashSet<string>();
             public byte[] Listing;
             public Dictionary<ulong, uint> Groups;
             /// <summary>Players who are back without their groups.</summary>
@@ -126,8 +128,7 @@ namespace ZAN.Client
             backup = new Backup { State = new Dictionary<string, byte[]>(state), Listing = Controls ? listing : null, Groups = new Dictionary<ulong, uint>(groups), WasHost = IsHost, Until = ZanCore.Now + 120_000 };
             if (unfinished != null)
             {
-                // Lost again before everything was back.
-                foreach (var pair in unfinished.State) if (!backup.State.ContainsKey(pair.Key)) backup.State[pair.Key] = pair.Value;
+                // Lost again before everything was back. The state already has what was missing.
                 foreach (var pair in unfinished.Groups) if (!backup.Groups.TryGetValue(pair.Key, out uint mask) || mask == 0) backup.Groups[pair.Key] = pair.Value;
                 backup.Listing = backup.Listing ?? unfinished.Listing;
             }
@@ -203,7 +204,7 @@ namespace ZAN.Client
                     string name = r.String();
                     byte[] data = r.Bytes();
                     if (data == null) state.Remove(name); else state[name] = data;
-                    backup?.State.Remove(name);
+                    Forget(name);
                     mod.Raise(StateChanged, name);
                     break;
                 case Op.Message:
@@ -235,6 +236,7 @@ namespace ZAN.Client
                 if (!created && (hostMode == ZanHostMode.None || (state.Count > 0 && !backup.WasHost))) backup.State.Clear();
                 foreach (string key in state.Keys) backup.State.Remove(key);
                 if (created || hostMode == ZanHostMode.None) backup.Ungrouped.Add(mod.Core.SteamId);
+                ShowBackup();
                 Restore();
             }
             mod.Raise(Joined);
@@ -267,6 +269,7 @@ namespace ZAN.Client
             HostSteamId = host;
             IsPaused = paused;
             Log($"host is {(host == 0 ? "nobody" : host.ToString())}{(IsHost ? " (me)" : "")}{(paused ? ", paused" : "")}");
+            ShowBackup();
             if (changed) mod.Raise(HostChanged);
             if (paused && !wasPaused) mod.Raise(Paused);
             if (!paused && wasPaused) mod.Raise(Resumed);
@@ -284,6 +287,18 @@ namespace ZAN.Client
             if (changed && player == mod.Core.SteamId) mod.Raise(GroupsChanged);
         }
 
+        /// <summary>Whoever restores the state can read it at once, so a mod never takes a room for new that is only being put back.</summary>
+        private void ShowBackup()
+        {
+            if (backup == null) return;
+            foreach (var pair in backup.State)
+            {
+                if (!Controls) state.Remove(pair.Key); // someone else restores it now
+                else if (!state.ContainsKey(pair.Key)) state[pair.Key] = pair.Value;
+            }
+            if (!Controls) backup.Sent.Clear();
+        }
+
         /// <summary>Puts groups, listing and state back after the relay lost them, as fast as the mod's limits allow. The rest follows in the next frames.</summary>
         private void Restore()
         {
@@ -294,14 +309,16 @@ namespace ZAN.Client
                 if (here && backup.Groups.TryGetValue(player, out uint mask) && mask != 0 && SetGroups(player, mask) == ZanSendResult.TooFast) return;
                 backup.Ungrouped.Remove(player);
             }
-            if (backup.Listing != null && SetListing(backup.Listing) == ZanSendResult.TooFast) return;
+            if (backup.Listing != null && SetListing(backup.Listing, true) == ZanSendResult.TooFast) return;
             backup.Listing = null;
-            while (backup.State.Count > 0)
+            while (backup.Sent.Count < backup.State.Count)
             {
                 if (!mod.Messages.IsHalfFull) return; // the mod itself wants to send too
-                var next = backup.State.First();
-                if (SetState(next.Key, next.Value) == ZanSendResult.TooFast) return;
-                backup.State.Remove(next.Key);
+                string key = backup.State.Keys.First(k => !backup.Sent.Contains(k));
+                ZanSendResult result = SetState(key, backup.State[key], true);
+                if (result == ZanSendResult.TooFast) return;
+                if (result == ZanSendResult.Sent) backup.Sent.Add(key);
+                else { backup.State.Remove(key); state.Remove(key); }
             }
         }
 
@@ -338,7 +355,7 @@ namespace ZAN.Client
 
         public void Tick(long now)
         {
-            if (backup != null && now > backup.Until) backup = null;
+            if (backup != null && now > backup.Until && !(State == ZanRoomState.Joined && Controls && backup.State.Count > 0)) backup = null;
             if (State != ZanRoomState.Joined) return;
             Restore();
             foreach (var pair in flows)
@@ -406,14 +423,23 @@ namespace ZAN.Client
             return ZanSendResult.Sent;
         }
 
-        public ZanSendResult SetState(string key, byte[] data)
+        private void Forget(string key)
+        {
+            if (backup == null) return;
+            backup.State.Remove(key);
+            backup.Sent.Remove(key);
+        }
+
+        public ZanSendResult SetState(string key, byte[] data) => SetState(key, data, false);
+
+        private ZanSendResult SetState(string key, byte[] data, bool restoring)
         {
             if (string.IsNullOrEmpty(key) || key.Length > 64) throw new ArgumentException("State names have 1 to 64 characters.", nameof(key));
             int others = state.Where(s => s.Key != key).Sum(s => s.Key.Length + s.Value.Length), size = data == null ? 0 : key.Length + data.Length;
             ZanSendResult result = Allowed(others + size, mod.Limits?.StateBytes ?? 0, true, size);
             if (result != ZanSendResult.Sent) return result;
-            backup?.State.Remove(key);
-            Send(Start(Op.SetState).String(key).Bytes(data));
+            if (!restoring) Forget(key);
+            Send(Start(Op.SetState).String(key).Bytes(data).Bool(restoring));
             return result;
         }
 
@@ -429,13 +455,15 @@ namespace ZAN.Client
             return result;
         }
 
-        public ZanSendResult SetListing(byte[] data)
+        public ZanSendResult SetListing(byte[] data) => SetListing(data, false);
+
+        private ZanSendResult SetListing(byte[] data, bool restoring)
         {
             ZanSendResult result = Allowed(data?.Length ?? 0, mod.Limits?.ListingBytes ?? 0, true);
             if (result != ZanSendResult.Sent) return result;
             listing = data;
             if (backup != null) backup.Listing = null;
-            Send(Start(Op.SetListing).Bytes(data));
+            Send(Start(Op.SetListing).Bytes(data).Bool(restoring));
             return result;
         }
     }

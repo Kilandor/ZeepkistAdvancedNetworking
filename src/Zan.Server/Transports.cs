@@ -76,12 +76,14 @@ public sealed class WebSocketLink(WebSocket socket) : ILink
 {
     private readonly Channel<byte[]> outgoing = Channel.CreateUnbounded<byte[]>();
     private readonly CancellationTokenSource stop = new();
+    private volatile bool welcome;
     public ulong ProvenSession => 0;
     public string Name => "WebSocket";
     public bool IsSlow => true;
 
     public void Send(byte[] frame)
     {
+        if (frame[0] == (byte)Frame.Welcome) welcome = true;
         // Positions that would only wait in line are worthless by the time they arrive.
         if (frame[0] == (byte)Frame.Loose && outgoing.Reader.Count > 20) return;
         outgoing.Writer.TryWrite(frame);
@@ -97,7 +99,7 @@ public sealed class WebSocketLink(WebSocket socket) : ILink
         using var message = new MemoryStream();
         Session session = null;
         string why = "bad start";
-        using var helloTimer = new Timer(_ => { if (session == null) Close(); }, null, 10_000, Timeout.Infinite);
+        using var helloTimer = new Timer(_ => { if (!welcome) Close(); }, null, 10_000, Timeout.Infinite);
         try
         {
             while (true)

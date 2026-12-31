@@ -37,6 +37,7 @@ async function get(path) {
 async function post(path, body, done) {
   try {
     const r = await fetch("/api/web/" + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (r.status === 401) { me = { signedIn: false }; show(); return false; }
     const answer = await r.json().catch(() => ({}));
     if (!r.ok) { toast(answer.error || "The server answered " + r.status + ".", true); return false; }
     if (done) toast(done);

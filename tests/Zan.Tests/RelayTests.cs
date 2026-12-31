@@ -323,6 +323,8 @@ public class RelayTests
         await using World w = await World.Start(s => { s.ApprovedLimits.MessagesPerSecond = 40; s.JoinsPerMinutePerIp = 1000; });
         Player a = w.Add(1).Join(ZanHostMode.AnyPlayer, transfer: true);
         await w.Until(() => a.Room.IsHost, "host");
+        var atJoined = new List<int> { 0 };
+        a.Room.Joined += () => atJoined.Add(a.Room.GetState("big") == null ? -1 : a.Room.StateKeys.Count);
         var big = new byte[a.Mod.Limits.StateBytes - 3 - 200 * 5 - 4]; // 4 more for "newer"
         await w.Until(() => a.Room.SetState("big", big) == ZanSendResult.Sent, "the largest possible value");
         int next = 0;
@@ -331,7 +333,7 @@ public class RelayTests
         await w.For(0.2);
         await w.RestartServer();
         await w.Until(() => a.Events.Count(e => e == "joined") == 2, "rejoined", 40);
-        Assert.InRange(a.Room.StateKeys.Count, 0, 200);
+        Assert.Equal([0, 201], atJoined); // readable before the mod hears that it joined
         await w.Until(() => a.Room.SetState("k199", B("newer")) == ZanSendResult.Sent, "the mod can still send", 3);
         Player b = w.Add(2).Join(ZanHostMode.AnyPlayer, transfer: true);
         await w.Until(() => b.Room.StateKeys.Count == 201, "everything is back", 20);
@@ -341,6 +343,53 @@ public class RelayTests
         await w.Until(() => list.IsCompleted, "listings");
         Assert.Single(await list);
         Assert.DoesNotContain(a.Log, l => l.Contains("dropped"));
+    }
+
+    [Fact]
+    public async Task WhoComesBackLaterDoesNotUndoChanges()
+    {
+        await using World w = await World.Start();
+        Player a = w.Add(1).Join(ZanHostMode.AnyPlayer, transfer: true);
+        await w.Until(() => a.Room.IsHost, "host");
+        Player b = w.Add(2).Join(ZanHostMode.AnyPlayer, transfer: true);
+        await w.Together(a, b);
+        foreach (string key in new[] { "x", "y", "z" }) a.Room.SetState(key, B("old"));
+        a.Room.SetListing(B("old"));
+        await w.Until(() => b.Room.StateKeys.Count == 3, "all set");
+        w.Players.Remove(a); // it stands still meanwhile
+        await w.RestartServer();
+        await w.Until(() => b.Room.IsHost && b.Events.Count(e => e == "joined") == 2, "the other one is back", 40);
+        await w.For(0.3);
+        b.Room.SetState("x", null); b.Room.SetState("y", B("new")); b.Room.SetListing(B("new"));
+        await w.Until(() => b.Room.StateKeys.Count == 2 && b.Room.GetState("y").Length == 3 && b.Room.GetState("y")[0] == (byte)'n', "changed");
+        w.Players.Add(a);
+        await w.Until(() => a.Room.IsHost && a.Events.Count(e => e == "joined") == 2, "the host is back", 40);
+        await w.For(0.5);
+        foreach (Player p in new[] { a, b })
+        {
+            Assert.Equal(["y", "z"], p.Room.StateKeys.Order());
+            Assert.Equal(B("new"), p.Room.GetState("y"));
+        }
+        var list = b.Mod.GetListingsAsync();
+        await w.Until(() => list.IsCompleted, "listings");
+        Assert.Equal(B("new"), Assert.Single(await list).Data);
+    }
+
+    [Fact]
+    public async Task AnIncompleteHelloDoesNotKeepAConnectionOpen()
+    {
+        await using World w = await World.Start();
+        Player a = w.Add(1, onlyWebSocket: true).Join();
+        await w.Until(() => a.Room.State == ZanRoomState.Joined, "joined");
+        using var socket = new System.Net.WebSockets.ClientWebSocket();
+        await socket.ConnectAsync(new Uri(w.Server.HttpUrl.Replace("http", "ws") + "/api/ws"), default);
+        byte[] hello = new byte[9]; // the number of a session, without its token
+        hello[0] = (byte)ZAN.Protocol.Frame.Hello;
+        BitConverter.TryWriteBytes(hello.AsSpan(1), (ulong)typeof(ZAN.Client.ZanCore).GetField("sessionId", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(a.Core));
+        await socket.SendAsync(hello, System.Net.WebSockets.WebSocketMessageType.Binary, true, default);
+        var closed = Task.Run(async () => { try { while ((await socket.ReceiveAsync(new byte[100], default)).MessageType != System.Net.WebSockets.WebSocketMessageType.Close) { } } catch (System.Net.WebSockets.WebSocketException) { } });
+        await w.Until(() => closed.IsCompleted, "closed", 13);
+        Assert.Equal(ZanRoomState.Joined, a.Room.State);
     }
 
     [Fact]

@@ -420,7 +420,11 @@ public sealed partial class Relay : IDisposable
         Lobby lobby = lobbies[lobbyId];
         var key = (mod.Record.Id, lobbyId, name);
         // Leaving travels in another lane than joining again, so it can arrive later.
-        if (rooms.TryGetValue(key, out Room open) && open.Members.Find(m => m.Session == s) is { } before) Remove(before);
+        if (rooms.TryGetValue(key, out Room open) && open.Members.Find(m => m.Session == s) is { } before)
+        {
+            if ((short)(handle - before.Handle) < 0) return; // an older request that was overtaken by a newer one
+            Remove(before);
+        }
         bool created = false;
         if (!rooms.TryGetValue(key, out Room room))
         {
@@ -557,11 +561,19 @@ public sealed partial class Relay : IDisposable
         string key = r.String();
         byte[] data = r.Bytes();
         if (!room.Controls(from) || string.IsNullOrEmpty(key) || key.Length > 64) return;
+        bool restoring = r.Remaining > 0 && r.Bool(); // older versions of the mod don't send this
+        if (restoring && (room.State.ContainsKey(key) || room.Deleted.Contains(key)))
+        {
+            // Someone else was faster, and may have changed it since.
+            from.Send(from.Start(Op.State).String(key).Bytes(room.State.GetValueOrDefault(key)));
+            return;
+        }
         int before = room.State.TryGetValue(key, out byte[] old) ? old.Length + key.Length : 0;
         int after = data == null ? 0 : data.Length + key.Length;
         if (room.StateBytes - before + after > room.Limits.StateBytes || (before == 0 && room.State.Count >= 1000)) return;
         room.StateBytes += after - before;
-        if (data == null) room.State.Remove(key); else room.State[key] = data;
+        if (data != null) room.State[key] = data;
+        else if (room.State.Remove(key) && room.Restored && room.Deleted.Count < 1000) room.Deleted.Add(key);
         // The sender hears it back too, so everyone sees changes in the same order.
         foreach (Member m in room.Members) m.Send(m.Start(Op.State).String(key).Bytes(data));
     }
@@ -585,6 +597,7 @@ public sealed partial class Relay : IDisposable
         Room room = from.Room;
         byte[] data = r.Bytes();
         if (!room.Controls(from) || data?.Length > room.Limits.ListingBytes) return;
+        if (r.Remaining > 0 && r.Bool() && room.Listing != null) return; // restoring, but someone else was faster
         if (data != null && room.Listing == null && rooms.Values.Count(x => x.Listing != null && x.Record.Id == room.Record.Id) >= room.Limits.Listings)
         {
             warnings.Raise("listings " + room.Record.Id, $"Mod {room.Record.Id} reached its limit of {room.Limits.Listings} listings.");

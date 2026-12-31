@@ -421,8 +421,10 @@ public class WebTests
         Directory.CreateDirectory(Path.Combine(other, "usage.jsonl")); // can't be written
         stuck.Add("m", 3, 1, 5, 5, 0);
         Directory.Delete(Path.Combine(other, "usage.jsonl"));
+        File.WriteAllText(Path.Combine(other, "usage.jsonl"), "");
         stuck.Save();
         stuck.Save();
+        Assert.Single(File.ReadAllLines(Path.Combine(other, "usage.jsonl")));
         Assert.Equal([4, 3], new History(other, log).Read("m", 7).Where(u => u.Players > 0).Select(u => u.Players));
 
         Assert.Equal([2, 5, 4, 3], new History(folder, log).Read("m", 7).Where(u => u.Players > 0).Select(u => u.Players));

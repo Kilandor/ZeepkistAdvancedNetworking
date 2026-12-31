@@ -27,6 +27,8 @@ public sealed class History
     private Dictionary<string, UsageHour> current = [];
     /// <summary>Finished hours that are not in the file yet.</summary>
     private readonly List<UsageHour> unwritten = [];
+    /// <summary>Where the file ended before a write that failed. What is behind it is incomplete.</summary>
+    private long? goodUpTo;
     private DateTime hour = HourOf(DateTime.UtcNow), savedAt;
 
     public History(string folder, ILogger log)
@@ -96,7 +98,15 @@ public sealed class History
         if (unwritten.Count == 0) return;
         try
         {
-            File.AppendAllText(file, string.Concat(unwritten.Select(u => JsonSerializer.Serialize(u) + "\n")));
+            using (var to = new FileStream(file, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read))
+            {
+                if (goodUpTo < to.Length) to.SetLength(goodUpTo.Value);
+                goodUpTo = to.Length;
+                to.Seek(0, SeekOrigin.End);
+                foreach (UsageHour u in unwritten) { JsonSerializer.Serialize(to, u); to.WriteByte((byte)'\n'); }
+                to.Flush(true);
+            }
+            goodUpTo = null;
             unwritten.Clear();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { log.LogWarning("Can't write usage.jsonl, trying again in a minute: {Error}", e.Message); }
