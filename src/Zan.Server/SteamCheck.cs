@@ -16,6 +16,7 @@ public sealed class SteamCheck(Settings settings, bool allowTestLogins, ILogger 
     private readonly string key = (Environment.GetEnvironmentVariable("ZAN_STEAM_KEY")
         ?? (OperatingSystem.IsWindows() ? Environment.GetEnvironmentVariable("ZAN_STEAM_KEY", EnvironmentVariableTarget.User) : null))?.Trim();
 
+    internal string Key => key;
     public bool HasKey => !string.IsNullOrEmpty(key);
 
     /// <param name="isLocal">The request came straight from this machine, not through a web server.</param>

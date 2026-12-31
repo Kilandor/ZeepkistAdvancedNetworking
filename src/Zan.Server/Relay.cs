@@ -10,7 +10,7 @@ namespace ZAN.Server;
 /// Sessions, rooms and who gets what. Everything runs on one thread, so nothing here needs locks.
 /// It never looks at what a mod's message means.
 /// </summary>
-public sealed class Relay : IDisposable
+public sealed partial class Relay : IDisposable
 {
     private const byte GoneUnknown = 0, GoneReplaced = 1, GoneKicked = 2;
 
@@ -38,6 +38,7 @@ public sealed class Relay : IDisposable
     {
         this.settings = settings; this.store = store; this.warnings = warnings; this.files = files; this.log = log;
         store.Reload(p => log.LogError("{Problem}", p));
+        history = new History(settings.DataFolder, log);
         thread = new Thread(Run) { IsBackground = true, Name = "relay" };
         thread.Start();
     }
@@ -118,7 +119,7 @@ public sealed class Relay : IDisposable
             next = Math.Max(next + interval, now);
             Guard(SendBundles);
             if (now >= nextSecond) { nextSecond = now + 1000; Guard(EverySecond); }
-            if (now >= nextStats) { nextStats = now + 10_000; Guard(WriteStats); }
+            if (now >= nextStats) { nextStats = now + 10_000; Guard(WriteStats); Guard(Measure); Guard(warnings.Save); }
             busyMs += clock.Elapsed.TotalMilliseconds - now;
         }
     }
@@ -734,6 +735,8 @@ public sealed class Relay : IDisposable
         stopping = true;
         inbox.CompleteAdding();
         thread.Join(2000);
+        history.Save();
+        warnings.Save();
         foreach (Session s in sessions.Values) s.Link?.Close();
     }
 }

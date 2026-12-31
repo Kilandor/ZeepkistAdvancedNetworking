@@ -74,29 +74,9 @@ public static class CommandLine
         else
         {
             if (mod == null) return "This mod doesn't exist.";
-            switch (a[1])
-            {
-                case "approve": mod.Approved = true; mod.Expires = null; break;
-                case "extend":
-                    if (mod.Approved) return "This mod is approved, so its keys have no end date.";
-                    if (!int.TryParse(a[3], out int days) || days < 1) return "That is not a number of days.";
-                    mod.Expires = DateTime.UtcNow.AddDays(days);
-                    break;
-                case "newkey": mod.Keys.Add(Store.NewKey()); break;
-                case "removekey": if (!mod.Keys.Remove(a[3])) return "This mod doesn't have that key."; break;
-                case "disable": mod.Disabled = true; break;
-                case "enable": mod.Disabled = false; break;
-                case "block": if (!mod.BlockedVersions.Contains(a[3])) mod.BlockedVersions.Add(a[3]); break;
-                case "unblock": mod.BlockedVersions.Remove(a[3]); break;
-                case "limit":
-                    string name = Limits.Names.FirstOrDefault(n => n.Equals(a[3], StringComparison.OrdinalIgnoreCase));
-                    if (name == null) return "Limits: " + string.Join(", ", Limits.Names);
-                    if (a[4] == "default") mod.LimitChanges.Remove(name);
-                    else if (int.TryParse(a[4], out int value) && value >= 0) mod.LimitChanges[name] = value;
-                    else return "That is not a number.";
-                    break;
-                default: return "Unknown command.\n\n" + Help;
-            }
+            if (!ModActions.Names.Contains(a[1])) return "Unknown command.\n\n" + Help;
+            string first = a.Length > 3 ? a[3] : null, second = a.Length > 4 ? a[4] : null;
+            if (ModActions.Do(mod, a[1], first, second) is { } problem) return problem;
         }
         store.Save();
         Show(mod);

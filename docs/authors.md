@@ -1,7 +1,8 @@
 # Using ZAN in your mod
 
 1. Reference `Zan.Api.dll`. Don't ship it: players get it with the ZAN mod.
-2. Depend on ZAN and register with the key you were given.
+2. Sign in on the relay's web page (`/panel/`), add your mod and copy its key.
+3. Depend on ZAN and register with that key.
 
 ```csharp
 [BepInDependency("com.kilandor.zan")]
@@ -17,7 +18,7 @@ public class Plugin : BaseUnityPlugin
 }
 ```
 
-A key belongs to one mod: your plugin's GUID has to match it. Dev keys work for 30 days with low limits. Ask for approval once your mod is ready for players.
+A key belongs to one mod: your plugin's GUID has to match it. Dev keys work for 30 days with low limits. Ask for approval on the same page once your mod is ready for players. The key stays the same.
 
 ## Good to know
 

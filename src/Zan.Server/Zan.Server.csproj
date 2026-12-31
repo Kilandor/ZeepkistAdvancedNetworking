@@ -20,6 +20,10 @@
     <ContainerEnvironmentVariable Include="Zan__DataFolder" Value="/data" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Web\panel.*" LogicalName="%(Filename)%(Extension)" />
+    <Content Remove="Web\**" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Zan.Protocol\Zan.Protocol.csproj" />
   </ItemGroup>
 </Project>

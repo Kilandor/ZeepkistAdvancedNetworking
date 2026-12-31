@@ -14,6 +14,17 @@ public sealed class Settings
     public string PublicUdpHost { get; set; }
     public int PublicUdpPort { get; set; }
 
+    /// <summary>The address people open in their browser, such as https://zan.example.com. The web page is off without it.</summary>
+    public string PublicUrl { get; set; }
+    /// <summary>Steam IDs that manage the relay on the web page, separated by commas. Can only be set here, never on the page itself.</summary>
+    public string Admins { get; set; }
+    /// <summary>Where the web page sends people to sign in, and checks that they did.</summary>
+    public string SteamLoginUrl { get; set; } = "https://steamcommunity.com/openid/login";
+    /// <summary>Mods without approval that one author can have.</summary>
+    public int DevModsPerAuthor { get; set; } = 3;
+    /// <summary>Raises a warning when the whole relay sends more than this.</summary>
+    public int HighTrafficMbit { get; set; } = 250;
+
     public string DataFolder { get; set; } = "data";
     public uint SteamAppId { get; set; } = 1440670;
     /// <summary>Lets programs on this machine join without Steam, for tests. Only works with the Development environment.</summary>

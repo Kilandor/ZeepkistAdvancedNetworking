@@ -18,6 +18,7 @@ public sealed class ZanServer : IAsyncDisposable
     private readonly Store store;
     private readonly SteamCheck steam;
     private readonly Warnings warnings;
+    private readonly WebPanel panel;
     private readonly ConcurrentDictionary<string, (long minute, int count)> joins = new();
     private readonly SemaphoreSlim steamCalls = new(20);
 
@@ -52,7 +53,7 @@ public sealed class ZanServer : IAsyncDisposable
         app.Use((c, next) => { c.Items["local"] = !c.Request.Headers.ContainsKey("X-Forwarded-For") && c.Connection.RemoteIpAddress is { } a && IPAddress.IsLoopback(a); return next(c); });
         app.UseForwardedHeaders();
         app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
-        app.MapGet("/", () => "Zeepkist Advanced Networking");
+        panel = new WebPanel(app, settings, relay, store, warnings, steam, log);
         DateTime started = DateTime.UtcNow;
         app.MapGet("/api/health", () => Results.Json(new { ok = true, protocol = Wire.Version, players = relay.SessionCount, started }));
         app.MapPost("/api/join", (Delegate)Join);
