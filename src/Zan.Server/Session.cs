@@ -141,6 +141,10 @@ public sealed class Room
     public readonly SortedDictionary<string, byte[]> State = new(StringComparer.Ordinal);
     /// <summary>Keys that were taken out, so nobody who comes back later restores them.</summary>
     public readonly List<string> Deleted = [];
+    /// <summary>The list above got too long. From then on nothing is restored, since it could be something old.</summary>
+    public bool DeletedIsCut;
+    /// <summary>Whose groups were chosen, also to have none, instead of restored.</summary>
+    public readonly HashSet<ulong> GroupsChosen = [];
     public int StateBytes;
     public byte[] Listing;
     /// <summary>Whether a player chose the listing, or to have none, instead of restoring it.</summary>

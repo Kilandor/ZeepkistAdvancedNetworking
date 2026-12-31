@@ -454,7 +454,7 @@ namespace ZAN.Client
             ZanSendResult result = Allowed(12, 100, true);
             if (result != ZanSendResult.Sent) return result;
             if (!restoring) backup?.Groups.Remove(steamId); // otherwise when the relay confirms it
-            Send(Start(Op.SetGroups).ULong(steamId).UInt(mask));
+            Send(Start(Op.SetGroups).ULong(steamId).UInt(mask).Bool(restoring));
             return result;
         }
 

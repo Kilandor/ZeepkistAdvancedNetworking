@@ -400,6 +400,52 @@ public class RelayTests
     }
 
     [Fact]
+    public async Task OldGroupsDoNotReplaceWhatAnotherHostChose()
+    {
+        await using World w = await World.Start(s => s.JoinsPerMinutePerIp = 1000);
+        Player a = w.Add(1).Join(ZanHostMode.GameHost), b = w.Add(2).Join(ZanHostMode.GameHost), c = w.Add(3).Join(ZanHostMode.GameHost);
+        await w.Until(() => a.Room.IsHost && c.Room.PlayerCount == 3, "together");
+        a.Room.SetGroups(3, 2);
+        await w.Until(() => c.Room.MyGroups == 2, "set");
+        await w.RestartServer();
+        foreach (Player p in w.Players) p.Core.SetLobby(World.Lobby, 2);
+        await w.Until(() => w.Players.All(p => p.Events.Count(e => e == "joined") == 2) && b.Room.IsHost && b.Room.PlayerCount == 3, "back with another host", 40);
+        b.Room.SetGroups(3, 4);
+        await w.Until(() => c.Room.MyGroups == 4, "changed");
+        b.Room.SetGroups(3, 0);
+        await w.Until(() => c.Room.MyGroups == 0, "none");
+        foreach (Player p in w.Players) p.Core.SetLobby(World.Lobby, 1);
+        await w.Until(() => a.Room.IsHost, "the first host again");
+        await w.For(0.5);
+        Assert.Equal(0u, c.Room.MyGroups);
+    }
+
+    [Fact]
+    public async Task ManyDeletedKeysDoNotBringAnOldOneBack()
+    {
+        await using World w = await World.Start(s => { s.ApprovedLimits.MessagesPerSecond = 400; s.JoinsPerMinutePerIp = 1000; });
+        Player a = w.Add(1).Join(ZanHostMode.AnyPlayer, transfer: true);
+        await w.Until(() => a.Room.IsHost, "host");
+        Player b = w.Add(2).Join(ZanHostMode.AnyPlayer, transfer: true);
+        await w.Together(a, b);
+        a.Room.SetState("x", B("old"));
+        await w.Until(() => b.Room.StateKeys.Count == 1, "set");
+        w.Players.Remove(a); // it stands still meanwhile
+        await w.RestartServer();
+        await w.Until(() => b.Room.IsHost && b.Events.Count(e => e == "joined") == 2, "the other one is back", 40);
+        await w.For(0.3);
+        b.Room.SetState("x", null);
+        int next = 0;
+        await w.Until(() => { while (next < 1000 && b.Room.SetState("k" + next, null) == ZanSendResult.Sent) next++; return next == 1000; }, "many deleted", 20);
+        await w.Until(() => b.Room.SetState("last", B("v")) == ZanSendResult.Sent, "sent");
+        await w.Until(() => b.Room.GetState("last") != null, "all arrived");
+        w.Players.Add(a);
+        await w.Until(() => a.Room.IsHost && a.Events.Count(e => e == "joined") == 2, "the host is back", 40);
+        await w.For(0.5);
+        foreach (Player p in new[] { a, b }) Assert.Equal(["last"], p.Room.StateKeys);
+    }
+
+    [Fact]
     public async Task ARestoredKeyThatNoLongerFitsDisappearsAgain()
     {
         await using World w = await World.Start(s => { s.ApprovedLimits.MessagesPerSecond = 400; s.JoinsPerMinutePerIp = 1000; });

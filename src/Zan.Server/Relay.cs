@@ -571,7 +571,7 @@ public sealed partial class Relay : IDisposable
         int after = data == null ? 0 : data.Length + key.Length;
         bool full = data != null && (room.StateBytes - before + after > room.Limits.StateBytes || (before == 0 && room.State.Count >= 1000));
         // Someone else may have been faster with restoring it, and may have changed it since.
-        if (full || (restoring && (before != 0 || room.Deleted.Contains(key))))
+        if (full || (restoring && (before != 0 || room.DeletedIsCut || room.Deleted.Contains(key))))
         {
             if (restoring) from.Send(from.Start(Op.State).String(key).Bytes(old));
             return;
@@ -583,7 +583,7 @@ public sealed partial class Relay : IDisposable
         {
             room.State.Remove(key);
             room.Deleted.Add(key);
-            if (room.Deleted.Count > 1000) room.Deleted.RemoveAt(0);
+            if (room.Deleted.Count > 1000) { room.Deleted.RemoveAt(0); room.DeletedIsCut = true; }
         }
         // The sender hears it back too, so everyone sees changes in the same order.
         foreach (Member m in room.Members) m.Send(m.Start(Op.State).String(key).Bytes(data));
@@ -596,7 +596,11 @@ public sealed partial class Relay : IDisposable
         Room room = from.Room;
         if (!room.Controls(from) || (room.HostMode == ZanHostMode.None && steamId != from.SteamId)) return;
         Member member = room.Members.Find(m => m.SteamId == steamId);
-        if (member == null || member.Groups == mask) return;
+        if (member == null) return;
+        bool restoring = r.Remaining > 0 && r.Bool();
+        if (restoring && (member.Groups != 0 || room.GroupsChosen.Contains(steamId))) return; // someone else was faster
+        if (!restoring) room.GroupsChosen.Add(steamId);
+        if (member.Groups == mask) return;
         member.Groups = mask;
         member.BundledUpTo = 0;
         member.Send(member.Start(Op.Groups).ULong(steamId).UInt(mask));
