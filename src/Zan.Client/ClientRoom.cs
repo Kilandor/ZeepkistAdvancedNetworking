@@ -184,8 +184,9 @@ namespace ZAN.Client
             for (uint left = r.Packed(); left > 0; left--) state[r.String()] = r.Bytes();
             State = ZanRoomState.Joined;
             if (hostMode != options.HostMode) mod.Core.Options.Warn($"{mod.Id}: room \"{Name}\" was opened with host mode {hostMode}, not {options.HostMode}. Another version of the mod probably started it.");
-            if (backup != null && hostMode == ZanHostMode.None && created) Restore();
+            if (backup != null && created && (hostMode == ZanHostMode.None || IsHost)) Restore();
             mod.Raise(Joined);
+            if (HostSteamId != 0 && State == ZanRoomState.Joined) mod.Raise(HostChanged);
             foreach (string key in state.Keys.ToArray()) if (State == ZanRoomState.Joined) mod.Raise(StateChanged, key);
         }
 
@@ -213,15 +214,12 @@ namespace ZAN.Client
             bool changed = host != HostSteamId, wasPaused = IsPaused;
             HostSteamId = host;
             IsPaused = paused;
-            if (IsHost && changed)
-            {
-                if (backup != null) Restore();
-                // A new host learns about players who never sent anything.
-                foreach (ulong known in announced.ToArray()) mod.Raise(PlayerJoined, known);
-            }
+            if (IsHost && changed && backup != null) Restore();
             if (changed) mod.Raise(HostChanged);
             if (paused && !wasPaused) mod.Raise(Paused);
             if (!paused && wasPaused) mod.Raise(Resumed);
+            // A new host learns about everyone, also players it already knew from their messages.
+            if (changed) foreach (ulong known in announced.ToArray()) if (IsHost) mod.Raise(PlayerJoined, known);
         }
 
         private void OnGroups(ulong player, uint mask)

@@ -291,7 +291,7 @@ public sealed class Relay : IDisposable
         }
         if (Refusal(mod, open.Version) is { } refusal) return refusal;
         Limits limits = mod.LimitsFrom(settings);
-        if (sessions.Values.Count(x => x != s && x.Mods.Values.Any(m => m.Record == mod)) >= limits.TotalPlayers)
+        if (sessions.Values.Count(x => x != s && !x.IsLost && x.Mods.Values.Any(m => m.Record == mod)) >= limits.TotalPlayers)
         {
             warnings.Raise("full " + mod.Id, $"Mod {mod.Id} reached its limit of {limits.TotalPlayers} players.");
             return "This mod has reached its number of players. Try again later.";
@@ -417,6 +417,8 @@ public sealed class Relay : IDisposable
         var member = new Member { Session = s, Mod = mod, Room = room, Handle = handle, Index = room.NextIndex++, WasHost = restoring && wasHost };
         room.Members.Add(member);
         s.Rooms[handle] = member;
+        // Whoever opens a room as its host reads that in the answer, and never sees a room without one.
+        if (created && (room.HostMode == ZanHostMode.AnyPlayer || (room.HostMode == ZanHostMode.GameHost && lobby.Host == s.SteamId))) room.Host = member;
 
         var w = member.Start(Op.RoomJoined).Byte(member.Index).Byte((byte)room.HostMode).Bool(created).Packed((uint)room.Members.Count)
             .ULong(room.Host?.SteamId ?? 0).Bool(room.IsPaused).Packed((uint)room.State.Count);
@@ -425,6 +427,7 @@ public sealed class Relay : IDisposable
         SendCount(room, member);
 
         bool takesOver = room.Restored && member.WasHost && room.Host is { WasHost: false } && Environment.TickCount64 - room.CreatedAt < 60_000;
+        if (room.Host == member) return;
         if (room.HostMode == ZanHostMode.AnyPlayer && (room.Host == null || takesOver)) SetHost(room, member);
         else if (room.HostMode == ZanHostMode.GameHost && lobby.Host == s.SteamId) SetHost(room, member);
         else if (room.Host != null)
@@ -711,7 +714,7 @@ public sealed class Relay : IDisposable
                 ModStats s = Stats(m);
                 return new
                 {
-                    m.Id, Players = sessions.Values.Count(x => x.Mods.Values.Any(o => o.Record.Id == m.Id)), Rooms = rooms.Values.Count(x => x.Record.Id == m.Id),
+                    m.Id, Players = sessions.Values.Count(x => !x.IsLost && x.Mods.Values.Any(o => o.Record.Id == m.Id)), Rooms = rooms.Values.Count(x => x.Record.Id == m.Id),
                     Listings = rooms.Values.Count(x => x.Record.Id == m.Id && x.Listing != null), s.MessagesIn, s.BytesIn, s.BytesOut, s.Dropped
                 };
             })

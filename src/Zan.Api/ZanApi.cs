@@ -219,6 +219,7 @@ namespace ZAN
         event Action<ulong> PlayerJoined;
         /// <summary>For players this one knows about: those who sent something, and for the host everyone.</summary>
         event Action<ulong> PlayerLeft;
+        /// <summary>Also fires right after <see cref="Joined"/> when there is a host.</summary>
         event Action HostChanged;
         event Action Paused;
         event Action Resumed;

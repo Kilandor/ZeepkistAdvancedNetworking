@@ -109,9 +109,12 @@ public class RelayTests
     public async Task FollowsTheGameHostAndPauses()
     {
         await using World w = await World.Start();
-        Player a = w.Add(1).Join(ZanHostMode.GameHost, pauseLimit: 2), b = w.Add(2).Join(ZanHostMode.GameHost, pauseLimit: 2), c = w.Add(3).Join(ZanHostMode.GameHost, pauseLimit: 2);
+        Player a = w.Add(1).Join(ZanHostMode.GameHost, pauseLimit: 2);
+        await w.Until(() => a.Room.IsHost, "opened by the game host");
+        Player b = w.Add(2).Join(ZanHostMode.GameHost, pauseLimit: 2), c = w.Add(3).Join(ZanHostMode.GameHost, pauseLimit: 2);
         await w.Together(a, b, c);
         await w.Until(() => a.Room.IsHost && !b.Room.IsPaused, "game host is host");
+        Assert.DoesNotContain("resumed", a.Events);
 
         c.Core.SetLobby(World.Lobby, 3); // one client alone claims something else
         await w.For(0.5);

@@ -75,6 +75,8 @@ namespace ZAN.Client
         public string RefusedBecause { get; private set; }
         public ulong SteamId { get; private set; }
         public IEnumerable<IZanRoom> Rooms => Mods.SelectMany(m => m.Rooms);
+        /// <summary>The ID of the mod a room belongs to.</summary>
+        public string ModOf(IZanRoom room) => Mods.Find(m => m.Rooms.Contains(room))?.Id;
 
         public ZanConnection Connection => connection;
         public event Action<ZanConnection> ConnectionChanged;
@@ -358,6 +360,7 @@ namespace ZAN.Client
             pingsOut[++pingNumber] = now;
             var w = new ZanWriter().Byte((byte)Frame.Loose).Byte((byte)Op.Ping).UInt(pingNumber);
             lanes.WriteReceived(w);
+            Count(w.Length, 0, null);
             link.Send(w.ToArray());
         }
 
