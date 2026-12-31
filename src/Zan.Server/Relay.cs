@@ -449,8 +449,11 @@ public sealed partial class Relay : IDisposable
         var w = member.Start(Op.RoomJoined).Byte(member.Index).Byte((byte)room.HostMode).Bool(created).Packed((uint)room.Members.Count)
             .ULong(room.Host?.SteamId ?? 0).Bool(room.IsPaused).Packed((uint)room.State.Count);
         foreach (var (k, v) in room.State) w.String(k).Bytes(v);
-        w.Packed((uint)room.Deleted.Count);
-        foreach (string k in room.Deleted) w.String(k);
+        if (restoring)
+        {
+            w.Packed((uint)room.Deleted.Count);
+            foreach (string k in room.Deleted) w.String(k);
+        }
         member.Send(w);
         players.Write($"{s.SteamId} joined {Describe(room)}, {room.Members.Count} players, host {room.Host?.SteamId.ToString() ?? "nobody"}");
         SendCount(room, member);
@@ -574,8 +577,14 @@ public sealed partial class Relay : IDisposable
             return;
         }
         room.StateBytes += after - before;
-        if (data != null) { room.State[key] = data; room.Deleted.Remove(key); }
-        else { room.State.Remove(key); if (room.Deleted.Count < 1000) room.Deleted.Add(key); }
+        room.Deleted.Remove(key);
+        if (data != null) room.State[key] = data;
+        else
+        {
+            room.State.Remove(key);
+            room.Deleted.Add(key);
+            if (room.Deleted.Count > 1000) room.Deleted.RemoveAt(0);
+        }
         // The sender hears it back too, so everyone sees changes in the same order.
         foreach (Member m in room.Members) m.Send(m.Start(Op.State).String(key).Bytes(data));
     }
@@ -599,13 +608,15 @@ public sealed partial class Relay : IDisposable
         Room room = from.Room;
         byte[] data = r.Bytes();
         if (!room.Controls(from) || data?.Length > room.Limits.ListingBytes) return;
-        if (r.Remaining > 0 && r.Bool() && room.Listing != null) return; // restoring, but someone else was faster
+        bool restoring = r.Remaining > 0 && r.Bool();
+        if (restoring && (room.Listing != null || room.ListingChosen)) return; // someone else was faster
         if (data != null && room.Listing == null && rooms.Values.Count(x => x.Listing != null && x.Record.Id == room.Record.Id) >= room.Limits.Listings)
         {
             warnings.Raise("listings " + room.Record.Id, $"Mod {room.Record.Id} reached its limit of {room.Limits.Listings} listings.");
             return;
         }
         room.Listing = data;
+        room.ListingChosen |= !restoring;
     }
 
     private void OnGetListings(Session s, ZanReader r)

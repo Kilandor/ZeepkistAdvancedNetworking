@@ -379,6 +379,27 @@ public class RelayTests
     }
 
     [Fact]
+    public async Task ANewHostFinishesWhatTheOldOneStartedToRestore()
+    {
+        await using World w = await World.Start(s => { s.ApprovedLimits.MessagesPerSecond = 20; s.JoinsPerMinutePerIp = 1000; });
+        Player a = w.Add(1).Join(), b = w.Add(2).Join();
+        foreach (Player p in new[] { a, b }) { p.Room.Leave(); p.Join(ZanHostMode.GameHost); }
+        await w.Until(() => a.Room.IsHost && b.Room.PlayerCount == 2, "together");
+        int next = 0;
+        await w.Until(() => { while (next < 100 && a.Room.SetState("k" + next.ToString("00"), B("v")) == ZanSendResult.Sent) next++; return b.Room.StateKeys.Count == 100; }, "all set", 20);
+        a.Room.SetListing(B("list"));
+        await w.For(0.3);
+        int joined = b.Events.Count(e => e == "joined");
+        await w.RestartServer();
+        await w.Until(() => b.Events.Count(e => e == "joined") > joined && b.Room.StateKeys.Count > 0, "partly back", 40);
+        Assert.InRange(b.Room.StateKeys.Count, 1, 90);
+        a.Core.SetLobby(null, 0);
+        b.Core.SetLobby(World.Lobby, 2);
+        Player c = w.Add(3, gameHost: 2).Join(ZanHostMode.GameHost);
+        await w.Until(() => c.Room.StateKeys.Count == 100 && b.Room.IsHost, "all of it is back", 20);
+    }
+
+    [Fact]
     public async Task ARestoredKeyThatNoLongerFitsDisappearsAgain()
     {
         await using World w = await World.Start(s => { s.ApprovedLimits.MessagesPerSecond = 400; s.JoinsPerMinutePerIp = 1000; });

@@ -140,9 +140,11 @@ public sealed class Room
     public readonly List<Member> Members = [];
     public readonly SortedDictionary<string, byte[]> State = new(StringComparer.Ordinal);
     /// <summary>Keys that were taken out, so nobody who comes back later restores them.</summary>
-    public readonly HashSet<string> Deleted = [];
+    public readonly List<string> Deleted = [];
     public int StateBytes;
     public byte[] Listing;
+    /// <summary>Whether a player chose the listing, or to have none, instead of restoring it.</summary>
+    public bool ListingChosen;
     public byte NextIndex;
 
     public bool IsPaused => HostMode == ZanHostMode.GameHost && Host == null;

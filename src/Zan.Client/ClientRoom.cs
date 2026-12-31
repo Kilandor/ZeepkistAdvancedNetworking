@@ -234,8 +234,7 @@ namespace ZAN.Client
             if (hostMode != options.HostMode) mod.Core.Options.Warn($"{mod.Id}: room \"{Name}\" was opened with host mode {hostMode}, not {options.HostMode}. Another version of the mod probably started it.");
             if (backup != null)
             {
-                // Someone else came back first and restores the state. Only the old host makes sure of it.
-                if (!created && (hostMode == ZanHostMode.None || (state.Count > 0 && !backup.WasHost))) backup.State.Clear();
+                // Everyone keeps what is still missing, in case whoever restores it goes away.
                 foreach (string key in state.Keys) backup.State.Remove(key);
                 if (created || hostMode == ZanHostMode.None) backup.Ungrouped.Add(mod.Core.SteamId);
                 ShowBackup();
@@ -308,7 +307,7 @@ namespace ZAN.Client
             foreach (ulong player in backup.Ungrouped.ToArray())
             {
                 bool here = player == mod.Core.SteamId || groups.ContainsKey(player);
-                if (here && backup.Groups.TryGetValue(player, out uint mask) && mask != 0 && SetGroups(player, mask) == ZanSendResult.TooFast) return;
+                if (here && backup.Groups.TryGetValue(player, out uint mask) && mask != 0 && SetGroups(player, mask, true) == ZanSendResult.TooFast) return;
                 backup.Ungrouped.Remove(player);
             }
             if (backup.Listing != null && SetListing(backup.Listing, true) == ZanSendResult.TooFast) return;
@@ -447,12 +446,14 @@ namespace ZAN.Client
 
         public byte[] GetState(string key) => state.TryGetValue(key, out byte[] data) ? data : null;
 
-        public ZanSendResult SetGroups(ulong steamId, uint mask)
+        public ZanSendResult SetGroups(ulong steamId, uint mask) => SetGroups(steamId, mask, false);
+
+        private ZanSendResult SetGroups(ulong steamId, uint mask, bool restoring)
         {
             if (hostMode == ZanHostMode.None && steamId != mod.Core.SteamId) return ZanSendResult.NotHost;
             ZanSendResult result = Allowed(12, 100, true);
             if (result != ZanSendResult.Sent) return result;
-            backup?.Groups.Remove(steamId);
+            if (!restoring) backup?.Groups.Remove(steamId); // otherwise when the relay confirms it
             Send(Start(Op.SetGroups).ULong(steamId).UInt(mask));
             return result;
         }
