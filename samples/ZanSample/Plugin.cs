@@ -28,7 +28,7 @@ namespace ZanSample
             ConfigEntry<string> key = Config.Bind("General", "Key", "", "The key you were given for this mod.");
             countKey = Config.Bind("General", "Count key", KeyCode.F8, "Adds one to the total everyone sees.");
             showBox = Config.Bind("General", "Show box", false, "Shows the box with the total and the other players' cars at the top of the screen.");
-            boxKey = Config.Bind("General", "Box key", KeyCode.Pause, "Shows or hides the box.");
+            boxKey = Config.Bind("General", "Box key", KeyCode.Home, "Shows or hides the box.");
             zan = Zan.Register(this, key.Value);
             zan.StatusChanged += () => Logger.LogInfo($"ZAN says: {zan.Status} {zan.StatusMessage}");
 
