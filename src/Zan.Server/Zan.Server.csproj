@@ -4,7 +4,21 @@
     <RootNamespace>ZAN.Server</RootNamespace>
     <AssemblyName>zan-server</AssemblyName>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.1.0</Version>
   </PropertyGroup>
+  <!-- The Docker image: dotnet publish src/Zan.Server -t:PublishContainer. Needs no Docker on this machine. -->
+  <PropertyGroup>
+    <ContainerBaseImage>mcr.microsoft.com/dotnet/aspnet:10.0</ContainerBaseImage>
+    <ContainerRepository>kilandor/zan-server</ContainerRepository>
+    <ContainerImageTags>$(Version);latest</ContainerImageTags>
+    <ContainerTitle>Zeepkist Advanced Networking relay</ContainerTitle>
+    <!-- Root, because UDP port 443 needs it. -->
+    <ContainerUser>root</ContainerUser>
+  </PropertyGroup>
+  <ItemGroup>
+    <ContainerEnvironmentVariable Include="ASPNETCORE_ENVIRONMENT" Value="Production" />
+    <ContainerEnvironmentVariable Include="Zan__DataFolder" Value="/data" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Zan.Protocol\Zan.Protocol.csproj" />
   </ItemGroup>
