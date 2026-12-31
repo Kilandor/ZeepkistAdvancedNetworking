@@ -1,7 +1,8 @@
 using System.Collections.Generic;
-
+using HarmonyLib;
 using UnityEngine;
 using ZAN;
+using ZeepkistNetworking;
 
 namespace ZanSample
 {
@@ -48,11 +49,70 @@ namespace ZanSample
         private readonly List<CarPose> poses = new List<CarPose>();
         private float clockDifference, shownDifference, lastArrival, lastShown;
 
-        // The game's own ghost, and where the game itself had it.
+        // The game's own ghost, and how the game itself had it.
         public NetworkedZeepkistGhost Ghost;
         public Vector3 GamePosition;
-        public Quaternion GameRotation;
-        public bool Moved;
+        private Quaternion gameRotation;
+        private bool gameDead, gamePhotoMode, moved;
+        private int waiting;
+        private CarPose? next;
+
+        // Changes of the crashed and photo mode states that the game received and will show a bit later.
+        private static readonly AccessTools.FieldRef<NetworkedZeepkistGhost, GhostRingBuffer<PlayerZeepkistStatePacket>> Changes =
+            AccessTools.FieldRefAccess<NetworkedZeepkistGhost, GhostRingBuffer<PlayerZeepkistStatePacket>>("TrackedStates");
+
+        /// <summary>
+        /// Call this before the game updates the ghost, with the realtime pose if there is one. The game starts by choosing between
+        /// the car and the photo mode model, so it needs the realtime state here. It moves the ghost afterwards, from its own position.
+        /// </summary>
+        public void BeforeUpdate(NetworkedZeepkistGhost ghost, CarPose? pose)
+        {
+            if (Ghost == ghost) GiveBack();
+            Ghost = ghost;
+            next = pose;
+            gameDead = ghost.isDead;
+            gamePhotoMode = ghost.isPhotoMode;
+            waiting = Changes(ghost).Count;
+            if (pose != null) SetState(pose.Value);
+        }
+
+        /// <summary>Call this after the game updated the ghost.</summary>
+        public void AfterUpdate()
+        {
+            GamePosition = Ghost.ghostModel.transform.position;
+            gameRotation = Ghost.ghostModel.transform.rotation;
+            if (next == null) return;
+            // The game only sets these when it handles a change. Otherwise they are still the realtime ones.
+            if (Changes(Ghost).Count < waiting)
+            {
+                gameDead = Ghost.isDead;
+                gamePhotoMode = Ghost.isPhotoMode;
+            }
+            moved = true;
+            Ghost.ghostModel.transform.SetPositionAndRotation(next.Value.Position, next.Value.Rotation);
+            Ghost.cameraManModel.transform.SetPositionAndRotation(next.Value.Position, next.Value.Rotation);
+            SetState(next.Value);
+        }
+
+        private void SetState(CarPose pose)
+        {
+            Ghost.isDead = pose.Crashed;
+            Ghost.isPhotoMode = false;
+        }
+
+        /// <summary>
+        /// Gives the ghost back to the game as it was. The game sets "crashed" and "photo mode" only once, when they change,
+        /// so without this it would never show that a player went into photo mode.
+        /// </summary>
+        public void GiveBack()
+        {
+            if (!moved) return;
+            moved = false;
+            if (Ghost == null) return;
+            Ghost.ghostModel.transform.SetPositionAndRotation(GamePosition, gameRotation);
+            Ghost.isDead = gameDead;
+            Ghost.isPhotoMode = gamePhotoMode;
+        }
 
         public void Add(CarPose pose, float now)
         {
@@ -66,6 +126,7 @@ namespace ZanSample
             if (poses.Count > 30) poses.RemoveAt(0);
         }
 
+        /// <summary>The pose has the moment it shows, on the sender's clock.</summary>
         public bool TryGet(float now, float delay, out CarPose pose)
         {
             pose = default;
@@ -84,7 +145,9 @@ namespace ZanSample
             CarPose before = poses[poses.Count - 2];
             if (IsJump(before, pose)) return true;
             Vector3 speed = (pose.Position - before.Position) / (pose.Time - before.Time);
-            pose.Position += speed * Mathf.Min(time - pose.Time, GuessAhead);
+            float ahead = Mathf.Min(time - pose.Time, GuessAhead);
+            pose.Position += speed * ahead;
+            pose.Time += ahead;
             return true;
         }
 
@@ -94,6 +157,7 @@ namespace ZanSample
             float t = (time - a.Time) / (b.Time - a.Time);
             a.Position = Vector3.Lerp(a.Position, b.Position, t);
             a.Rotation = Quaternion.Slerp(a.Rotation, b.Rotation, t);
+            a.Time = time;
             return a;
         }
 

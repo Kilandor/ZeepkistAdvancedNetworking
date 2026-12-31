@@ -7,13 +7,17 @@
     <DevLauncherDll>G:\SteamLibrary\steamapps\common\Zeepkist\BepInEx\plugins\Sideloaded\Plugins\Dev\DevLauncher\DevLauncher.dll</DevLauncherDll>
   </PropertyGroup>
   <PropertyGroup Condition="Exists('$(DevLauncherDll)')"><DefineConstants>$(DefineConstants);DEVLAUNCHER</DefineConstants></PropertyGroup>
+  <!-- The default key, kept out of the repo: set SampleKey in ZanSample.csproj.user. Without it, players paste one in the settings. -->
+  <ItemGroup Condition="'$(SampleKey)' != ''"><AssemblyMetadata Include="ZanKey" Value="$(SampleKey)" /></ItemGroup>
   <ItemGroup>
     <!-- A mod only needs Zan.Api.dll, and doesn't ship it: it comes with the ZAN mod. -->
     <ProjectReference Include="..\..\src\Zan.Api\Zan.Api.csproj" Private="false" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="BepInEx.Core" Version="5.4.21" ExcludeAssets="runtime" PrivateAssets="all" />
-    <PackageReference Include="Zeepkist.GameLibs" Version="18.18.2108" ExcludeAssets="all" GeneratePathProperty="true" PrivateAssets="all" />
-    <Reference Include="$(PkgZeepkist_GameLibs)\lib\UnityEngine.dll;$(PkgZeepkist_GameLibs)\lib\UnityEngine.CoreModule.dll;$(PkgZeepkist_GameLibs)\lib\UnityEngine.IMGUIModule.dll;$(PkgZeepkist_GameLibs)\lib\UnityEngine.InputLegacyModule.dll;$(PkgZeepkist_GameLibs)\lib\Zeepkist.dll;$(PkgZeepkist_GameLibs)\lib\ZeepkistNetworking.dll"><Private>false</Private></Reference>
-    <Reference Include="$(DevLauncherDll);$(PkgZeepkist_GameLibs)\lib\Newtonsoft.Json.dll" Condition="Exists('$(DevLauncherDll)')"><Private>false</Private></Reference>
+    <PackageReference Include="Zeepkist.GameLibs" Version="18.18.2108" ExcludeAssets="runtime" PrivateAssets="all" />
+    <PackageReference Include="ZeepSDK" Version="2.7.6" ExcludeAssets="runtime" PrivateAssets="all" />
+    <!-- A small window in the game's own UI, shared with the ZAN mod. -->
+    <Compile Include="..\..\src\Zan.Mod\ZeepWindow.cs" />
+    <Reference Include="$(DevLauncherDll)" Condition="Exists('$(DevLauncherDll)')"><Private>false</Private></Reference>
   </ItemGroup>
 </Project>

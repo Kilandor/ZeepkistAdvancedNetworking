@@ -31,6 +31,8 @@ namespace ZAN.Client
             Core = core; Slot = slot; Id = id; this.version = version; this.hash = hash; this.key = key;
         }
 
+        public void Log(string text) => Core.Options.Detail(Id + ": " + text);
+
         /// <summary>Whether this mod is a reason to be connected.</summary>
         public bool NeedsRelay => requests.Count > 0 || (Core.LobbyId != "" && Status != ZanModStatus.Refused && Rooms.Any(r => r.State != ZanRoomState.Closed && !r.SitsOut));
 

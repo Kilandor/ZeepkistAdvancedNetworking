@@ -84,6 +84,7 @@ namespace ZAN.Client
         public event Action<ZanConnection> ConnectionChanged;
         public int Ping => step == Step.Online ? Stats.Ping : -1;
         public long ServerTime => Now + clockOffset;
+        public int ServerTimeError { get; private set; } = -1;
         internal bool IsOnline => step == Step.Online;
         internal string LobbyId => lobbyId;
 
@@ -431,7 +432,7 @@ namespace ZAN.Client
                 ClientRoom room = mod.Rooms.Find(x => x.Handle == handle);
                 if (room == null) continue;
                 Stats.For(mod.Id).In += size;
-                room.Received(op, r);
+                room.Received(op, r, at + clockOffset);
                 return;
             }
         }
@@ -448,7 +449,9 @@ namespace ZAN.Client
             // The quickest answer of the last twenty says most about the clock.
             clockSamples.Enqueue((rtt, serverTime + rtt / 2 - at));
             if (clockSamples.Count > 20) clockSamples.Dequeue();
-            clockOffset = clockSamples.OrderBy(s => s.rtt).First().offset;
+            (int quickest, long offset) = clockSamples.OrderBy(s => s.rtt).First();
+            clockOffset = offset;
+            ServerTimeError = quickest / 2 + 1; // both clocks count whole milliseconds
         }
 
         private ushort lastHandle;

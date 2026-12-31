@@ -28,9 +28,15 @@ namespace ZanSample
             realtimeKey = Config.Bind("Cars", "Realtime key", KeyCode.F9, "Switches between realtime and the game's normal ghosts.");
             smoothing = Config.Bind("Cars", "Smoothing", 100, new ConfigDescription("Milliseconds that other cars are shown late to move smoothly. Lower is closer to realtime, but can shake.", new AcceptableValueRange<int>(0, 500)));
             room.LatestReceived += OnCar;
-            room.PlayerLeft += player => cars.Remove(player);
-            room.Closed += _ => cars.Clear();
+            room.PlayerLeft += Forget;
+            room.Closed += _ => { foreach (ulong player in new List<ulong>(cars.Keys)) Forget(player); };
             new Harmony("com.kilandor.zansample").PatchAll(typeof(GhostPatch));
+        }
+
+        private void Forget(ulong player)
+        {
+            if (cars.TryGetValue(player, out OtherCar car)) car.GiveBack();
+            cars.Remove(player);
         }
 
         private void SendCar()
@@ -40,7 +46,7 @@ namespace ZanSample
             if (TryGetMyCar(out CarPose pose)) room.SendLatest(CarStream, pose.ToArray());
         }
 
-        /// <summary>No car while loading or flying around as a camera. The others then see the game's normal ghost.</summary>
+        /// <summary>No car while loading or in photo mode, which is also how players spectate. The others then see what the game normally shows.</summary>
         private static bool TryGetMyCar(out CarPose pose)
         {
             pose = default;
@@ -58,9 +64,12 @@ namespace ZanSample
             if (message.Type != CarStream || !CarPose.TryRead(message, out CarPose pose)) return;
             if (!cars.TryGetValue(message.SenderSteamId, out OtherCar car)) cars[message.SenderSteamId] = car = new OtherCar();
             car.Add(pose, Time.unscaledTime);
+            if (latencies.TryGetValue(message.SenderSteamId, out Latency latency)) latency.Car(message, pose.Time);
         }
 
         private bool TryGetPose(OtherCar car, out CarPose pose) => car.TryGet(Time.unscaledTime, smoothing.Value / 1000f, out pose);
+
+        private static string NameOf(ulong steamId) => ZeepkistNetwork.TryGetPlayer(steamId, out ZeepkistNetworkPlayer player) ? player.GetUserNameNoTag() : steamId.ToString();
 
         private string DescribeCars()
         {
@@ -68,7 +77,7 @@ namespace ZanSample
             if (cars.Count > 0 && !PlayerManager.Instance.instellingen.Settings.online_drawOthers) text += "\nOther players are hidden in the game's online settings";
             foreach (var other in cars)
             {
-                string name = ZeepkistNetwork.TryGetPlayer(other.Key, out ZeepkistNetworkPlayer player) ? player.GetUserNameNoTag() : other.Key.ToString();
+                string name = NameOf(other.Key);
                 if (!TryGetPose(other.Value, out CarPose pose)) { text += $"\n{name}: not driving"; continue; }
                 if (Camera.main != null) text += $"\n{name}: {Vector3.Distance(pose.Position, Camera.main.transform.position):0} m away";
                 if (other.Value.Ghost != null) text += $", the game's ghost is {Vector3.Distance(pose.Position, other.Value.GamePosition):0.0} m off";
@@ -89,28 +98,15 @@ namespace ZanSample
                 return instance != null && ghost.player != null && ghost.player != ZeepkistNetwork.LocalPlayer && instance.cars.TryGetValue(ghost.player.SteamID, out car);
             }
 
-            private static void Prefix(NetworkedZeepkistGhost __instance)
+            private static void Prefix(NetworkedZeepkistGhost __instance, out OtherCar __state)
             {
-                if (!Find(__instance, out OtherCar car) || !car.Moved || car.Ghost != __instance) return;
-                car.Moved = false;
-                __instance.ghostModel.transform.SetPositionAndRotation(car.GamePosition, car.GameRotation);
+                if (!Find(__instance, out __state)) return;
+                bool show = instance.TryGetPose(__state, out CarPose pose) && instance.realtime.Value;
+                if (show && instance.latencies.TryGetValue(__instance.player.SteamID, out Latency latency)) latency.Shown(pose.Time);
+                __state.BeforeUpdate(__instance, show ? pose : (CarPose?)null);
             }
 
-            private static void Postfix(NetworkedZeepkistGhost __instance)
-            {
-                if (!Find(__instance, out OtherCar car)) return;
-                Transform model = __instance.ghostModel.transform;
-                car.Ghost = __instance;
-                car.GamePosition = model.position;
-                car.GameRotation = model.rotation;
-                if (!instance.realtime.Value || !instance.TryGetPose(car, out CarPose pose)) return;
-                car.Moved = true;
-                model.SetPositionAndRotation(pose.Position, pose.Rotation);
-                __instance.cameraManModel.transform.SetPositionAndRotation(pose.Position, pose.Rotation);
-                // The game learns this late too. Its next update of the ghost puts its own values back.
-                __instance.isDead = pose.Crashed;
-                __instance.isPhotoMode = false;
-            }
+            private static void Postfix(OtherCar __state) => __state?.AfterUpdate();
         }
     }
 }

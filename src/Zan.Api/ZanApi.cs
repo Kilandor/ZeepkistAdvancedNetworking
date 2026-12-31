@@ -35,6 +35,11 @@ namespace ZAN
         int Ping { get; }
         /// <summary>A clock in milliseconds that is the same for every player, give or take a few milliseconds.</summary>
         long ServerTime { get; }
+        /// <summary>
+        /// The most milliseconds <see cref="ServerTime"/> can be off, or -1 while it isn't known. It is half of the quickest round trip,
+        /// because nobody can measure how much of that was the way there. Normally it is off by much less.
+        /// </summary>
+        int ServerTimeError { get; }
     }
 
     public enum ZanConnection
@@ -81,6 +86,9 @@ namespace ZAN
         /// <summary>Null until the relay has accepted the mod.</summary>
         ZanLimits Limits { get; }
         event Action StatusChanged;
+
+        /// <summary>Writes a line to BepInEx/ZAN.log, between ZAN's own lines about the connection.</summary>
+        void Log(string text);
 
         /// <summary>
         /// Joins this mod's room in the current lobby. Only players who joined the same room of the same mod can reach each other.
@@ -195,6 +203,10 @@ namespace ZAN
         public byte[] Data { get; set; }
         /// <summary>When the relay got it, on the <see cref="IZanService.ServerTime"/> clock.</summary>
         public long ServerTime { get; set; }
+        /// <summary>When the relay sent it on, on the same clock. Values from <see cref="IZanRoom.SendLatest"/> wait there for the next bundle.</summary>
+        public long ServerSentTime { get; set; }
+        /// <summary>When it reached this PC, on the same clock. Your mod gets it in the next frame.</summary>
+        public long ReceivedTime { get; set; }
         public ZanReader Reader() => new ZanReader(Data);
     }
 
