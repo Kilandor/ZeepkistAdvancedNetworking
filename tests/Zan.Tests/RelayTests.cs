@@ -432,6 +432,26 @@ public class RelayTests
     }
 
     [Fact]
+    public async Task AListingSurvivesAPauseAndARestart()
+    {
+        await using World w = await World.Start(s => s.JoinsPerMinutePerIp = 1000);
+        Player a = w.Add(1).Join(ZanHostMode.GameHost);
+        await w.Until(() => a.Room.IsHost, "host");
+        a.Room.SetListing(B("list"));
+        await w.For(0.3);
+        a.Core.SetLobby(World.Lobby, 99);
+        await w.Until(() => a.Room.IsPaused, "paused");
+        a.Core.SetLobby(World.Lobby, 1);
+        await w.Until(() => a.Room.IsHost && !a.Room.IsPaused, "host again");
+        await w.RestartServer();
+        await w.Until(() => a.Events.Count(e => e == "joined") == 2 && a.Room.IsHost, "back", 40);
+        await w.For(0.5);
+        var list = a.Mod.GetListingsAsync();
+        await w.Until(() => list.IsCompleted, "listings");
+        Assert.Single(await list);
+    }
+
+    [Fact]
     public async Task ARoomWithoutAHostCantBeListed()
     {
         await using World w = await World.Start();

@@ -27,7 +27,8 @@ A key belongs to one mod: your plugin's GUID has to match it. Dev keys work for 
 - The relay checks sender Steam IDs with Steam. The contents come from another player's PC, so check them.
 - `Zan.Service.ServerTime` is a clock all players share, and `ServerTimeError` says how far it can be off. Messages carry when the relay got them, sent them on, and when they arrived.
 - `IZanMod.Log` writes to `BepInEx/ZAN.log`, which helps when players report connection problems.
-- After a relay restart, ZAN joins again and puts back state, groups and the listing. `Joined` then fires a second time. Someone else is host until the old host is back. Without `HostTransfer`, the room closes when that takes longer than a minute.
+- After a relay restart, ZAN joins again and puts back state, groups and the listing. `Joined` then fires a second time. A listing that another host replaced meanwhile does not come back, so set it again when you become host.
+- In `AnyPlayer` rooms, someone else is host after such a restart until the old host is back. Without `HostTransfer`, the room closes when that takes longer than a minute.
 
 ## Ways to send
 
@@ -40,7 +41,7 @@ A key belongs to one mod: your plugin's GUID has to match it. Dev keys work for 
 
 `Send` and `SendLatest` can go to everyone, the host, one player or groups. The relay sends nothing to anyone else.
 
-A listing holds the lobby's ID, and that is enough to join, also when the lobby is private. ZAN passes on every listing as it is. If private lobbies should stay out, check `ZeepkistNetwork.CurrentLobby.IsPublic` first, and use `ZeepkistNetwork.LobbyVisibilityChanged` to remove the listing with `SetListing(null)` when the host changes it.
+A listing holds the lobby's ID, and that is enough to join, also when the lobby is private. ZAN passes on every listing as it is. If private lobbies should stay out, check `ZeepkistNetwork.CurrentLobby.IsPublic` first, and use `ZeepkistNetwork.LobbyVisibilityChanged` to remove the listing with `SetListing(null)` when the host changes it. Like every send it can be refused, for example with `TooFast`: try again until it returns `Sent`.
 
 ## Who is host
 

@@ -269,7 +269,7 @@ namespace ZAN.Client
             bool changed = host != HostSteamId, wasPaused = IsPaused;
             HostSteamId = host;
             IsPaused = paused;
-            if (!Controls) listing = null; // the new host chooses it from now on
+            if (host != 0 && !Controls) listing = null; // the new host chooses it from now on
             Log($"host is {(host == 0 ? "nobody" : host.ToString())}{(IsHost ? " (me)" : "")}{(paused ? ", paused" : "")}");
             ShowBackup();
             if (changed) mod.Raise(HostChanged);
