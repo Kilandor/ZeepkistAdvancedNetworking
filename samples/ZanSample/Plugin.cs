@@ -7,10 +7,10 @@ namespace ZanSample
 {
     /// <summary>
     /// A small ZAN mod: every player counts with a key, the lobby's host keeps the total, and late joiners see it at once.
-    /// Plugin.Cars.cs shows the other players' cars in realtime.
+    /// Plugin.Cars.cs shows the other players' cars in realtime, and Plugin.Latency.cs measures how long updates take.
     /// </summary>
-    [BepInPlugin("com.kilandor.zansample", "ZanSample", "0.2.2")]
-    [BepInDependency("com.kilandor.zan")]
+    [BepInPlugin("com.kilandor.zansample", "ZanSample", "0.2.3")]
+    [BepInDependency("com.kilandor.zan", "0.1.3")]
     [BepInDependency("DevLauncher", BepInDependency.DependencyFlags.SoftDependency)]
     public partial class Plugin : BaseUnityPlugin
     {
@@ -45,6 +45,7 @@ namespace ZanSample
             room.MessageReceived += OnMessage;
             room.StateChanged += name => Logger.LogInfo("The total is " + Total);
             SetupCars();
+            SetupLatency();
 #if DEVLAUNCHER
             if (BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("DevLauncher")) RegisterTestCommands();
 #endif
@@ -76,18 +77,26 @@ namespace ZanSample
                 realtime.Value = !realtime.Value;
                 PlayerManager.Instance.messenger.Log("Realtime cars: " + (realtime.Value ? "on" : "off"), 2);
             }
+            UpdateLatency();
             if (room.State != ZanRoomState.Joined || room.IsPaused) return;
             if (Input.GetKeyDown(countKey.Value)) Count(1);
             SendCar();
+            SendStamp();
         }
 
         private void OnGUI()
         {
-            if (!showBox.Value) return;
+            DrawLatency(showBox.Value ? DrawBox() : 0);
+        }
+
+        private float DrawBox()
+        {
             string text = zan.Status == ZanModStatus.Refused ? WhyRefused : room.State != ZanRoomState.Joined ? "Not in a room" : room.IsPaused ? "Waiting for the lobby's host to have this mod"
                 : $"Total {Total} ({countKey.Value} adds one), {room.PlayerCount} players, " + (room.IsHost ? "you are host" : "host " + room.HostSteamId);
             text = "ZAN sample. " + text + DescribeCars();
-            GUI.Box(new Rect(Screen.width / 2 - 260, 10, 520, 10 + 16 * text.Split('\n').Length), text);
+            var box = new Rect(Screen.width / 2 - 260, 10, 520, 10 + 16 * text.Split('\n').Length);
+            GUI.Box(box, text);
+            return box.yMax;
         }
 
         /// <summary>Only the host hears this, adds it up, and stores the result for everyone.</summary>

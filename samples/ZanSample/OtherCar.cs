@@ -126,6 +126,7 @@ namespace ZanSample
             if (poses.Count > 30) poses.RemoveAt(0);
         }
 
+        /// <summary>The pose has the moment it shows, on the sender's clock.</summary>
         public bool TryGet(float now, float delay, out CarPose pose)
         {
             pose = default;
@@ -144,7 +145,9 @@ namespace ZanSample
             CarPose before = poses[poses.Count - 2];
             if (IsJump(before, pose)) return true;
             Vector3 speed = (pose.Position - before.Position) / (pose.Time - before.Time);
-            pose.Position += speed * Mathf.Min(time - pose.Time, GuessAhead);
+            float ahead = Mathf.Min(time - pose.Time, GuessAhead);
+            pose.Position += speed * ahead;
+            pose.Time += ahead;
             return true;
         }
 
@@ -154,6 +157,7 @@ namespace ZanSample
             float t = (time - a.Time) / (b.Time - a.Time);
             a.Position = Vector3.Lerp(a.Position, b.Position, t);
             a.Rotation = Quaternion.Slerp(a.Rotation, b.Rotation, t);
+            a.Time = time;
             return a;
         }
 

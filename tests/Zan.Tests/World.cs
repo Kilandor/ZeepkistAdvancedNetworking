@@ -147,7 +147,7 @@ public sealed class BadUdp : IDisposable
     private readonly Socket front = Open();
     private readonly Dictionary<string, Socket> backs = [];
     private readonly Random random = new(1);
-    public volatile int Target, LossPercent;
+    public volatile int Target, LossPercent, DelayToServer, DelayToClient;
     public volatile bool Blocked;
     private volatile bool stopped;
     public int Port => ((IPEndPoint)front.LocalEndPoint).Port;
@@ -159,10 +159,16 @@ public sealed class BadUdp : IDisposable
             if (!backs.TryGetValue(from.ToString(), out back))
             {
                 backs[from.ToString()] = back = Open();
-                Listen(back, (answer, _) => front.SendTo(answer, from));
+                Listen(back, (answer, _) => Later(DelayToClient, () => front.SendTo(answer, from)));
             }
-        back.SendTo(data, new IPEndPoint(IPAddress.Loopback, Target));
+        Later(DelayToServer, () => back.SendTo(data, new IPEndPoint(IPAddress.Loopback, Target)));
     });
+
+    private static void Later(int ms, Action send)
+    {
+        if (ms == 0) { send(); return; }
+        _ = Task.Delay(ms).ContinueWith(_ => { try { send(); } catch (ObjectDisposedException) { } });
+    }
 
     private static Socket Open()
     {

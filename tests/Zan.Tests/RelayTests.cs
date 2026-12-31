@@ -48,6 +48,32 @@ public class RelayTests
     }
 
     [Fact]
+    public async Task EveryStepOfAMessageCanBeTimed()
+    {
+        await using World w = await World.Start(badUdp: true);
+        w.Udp.DelayToServer = w.Udp.DelayToClient = 60;
+        Player a = w.Add(1).Join(), b = w.Add(2).Join();
+        Assert.Equal(-1, a.Core.ServerTimeError);
+        await w.Together(a, b);
+        await w.Until(() => w.Players.All(p => p.Core.ServerTimeError >= 0), "clock known");
+        await w.For(3);
+        foreach (Player p in w.Players)
+        {
+            Assert.InRange(p.Core.ServerTimeError, 60, 100);
+            Assert.InRange(p.Core.ServerTime - Relay.Now, -20, 20); // here both really have the same clock
+        }
+        for (int i = 0; i < 20; i++) { a.Room.SendLatest(1, new ZanWriter().Long(a.Core.ServerTime).ToArray()); await w.For(0.05); }
+        a.Room.Send(1, new ZanWriter().Long(a.Core.ServerTime).ToArray());
+        await w.Until(() => b.Latest.Count > 10 && b.Messages.Count == 1, "arrived");
+        Assert.InRange(b.Latest.Average(m => m.ServerTime - m.Reader().Long()), 55, 100);
+        Assert.InRange(b.Latest.Average(m => m.ServerSentTime - m.ServerTime), 0, 40);
+        Assert.InRange(b.Latest.Average(m => m.ReceivedTime - m.ServerSentTime), 55, 100);
+        Assert.InRange(b.Messages[0].ReceivedTime - b.Messages[0].Reader().Long(), 110, 220);
+        a.Mod.Log("hello");
+        Assert.Contains(a.Log, l => l == World.ModId + ": hello");
+    }
+
+    [Fact]
     public async Task LogsTellWhatHappened()
     {
         await using World w = await World.Start();

@@ -24,6 +24,8 @@ A key belongs to one mod: your plugin's GUID has to match it. Dev keys work for 
 - Everything runs on Unity's main thread, and nothing throws when the relay is down. Rooms join by themselves once it is back.
 - `room.PlayerCount == 1` right after `Joined` means nobody else in the lobby has your mod.
 - The relay checks sender Steam IDs with Steam. The contents come from another player's PC, so check them.
+- `Zan.Service.ServerTime` is a clock all players share, and `ServerTimeError` says how far it can be off. Messages carry when the relay got them, sent them on, and when they arrived.
+- `IZanMod.Log` writes to `BepInEx/ZAN.log`, which helps when players report connection problems.
 - After a relay restart, ZAN joins again and puts back state, groups and the listing. `Joined` then fires a second time.
 
 ## Ways to send

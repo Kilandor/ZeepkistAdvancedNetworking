@@ -152,7 +152,7 @@ namespace ZAN.Client
 
         // ---- From the relay ----
 
-        public void Received(Op op, ZanReader r)
+        public void Received(Op op, ZanReader r, long at)
         {
             switch (op)
             {
@@ -188,10 +188,12 @@ namespace ZAN.Client
                     mod.Raise(StateChanged, name);
                     break;
                 case Op.Message:
-                    if (players.TryGetValue(r.Byte(), out ulong sender))
-                        mod.Raise(MessageReceived, new ZanMessage { SenderSteamId = sender, Type = r.UShort(), ServerTime = r.Long(), Data = r.Rest() });
+                    if (!players.TryGetValue(r.Byte(), out ulong sender)) break;
+                    ushort type = r.UShort();
+                    long time = r.Long(); // the relay passes these on at once
+                    mod.Raise(MessageReceived, new ZanMessage { SenderSteamId = sender, Type = type, ServerTime = time, ServerSentTime = time, ReceivedTime = at, Data = r.Rest() });
                     break;
-                case Op.Bundle: OnBundle(r); break;
+                case Op.Bundle: OnBundle(r, at); break;
             }
         }
 
@@ -267,7 +269,7 @@ namespace ZAN.Client
             if (backup.Groups.TryGetValue(mod.Core.SteamId, out uint mine) && mine != 0) Send(Start(Op.SetGroups).ULong(mod.Core.SteamId).UInt(mine));
         }
 
-        private void OnBundle(ZanReader r)
+        private void OnBundle(ZanReader r, long at)
         {
             long time = r.Long();
             while (r.Remaining > 0 && State == ZanRoomState.Joined)
@@ -280,7 +282,7 @@ namespace ZAN.Client
                 if (newest.TryGetValue((player, stream), out ushort last) && (short)(number - last) <= 0) continue;
                 newest[(player, stream)] = number;
                 Follow(sender, stream);
-                mod.Raise(LatestReceived, new ZanMessage { SenderSteamId = sender, Type = stream, ServerTime = time - age, Data = data });
+                mod.Raise(LatestReceived, new ZanMessage { SenderSteamId = sender, Type = stream, ServerTime = time - age, ServerSentTime = time, ReceivedTime = at, Data = data });
             }
         }
 

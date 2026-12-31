@@ -64,9 +64,12 @@ namespace ZanSample
             if (message.Type != CarStream || !CarPose.TryRead(message, out CarPose pose)) return;
             if (!cars.TryGetValue(message.SenderSteamId, out OtherCar car)) cars[message.SenderSteamId] = car = new OtherCar();
             car.Add(pose, Time.unscaledTime);
+            if (latencies.TryGetValue(message.SenderSteamId, out Latency latency)) latency.Car(message, pose.Time);
         }
 
         private bool TryGetPose(OtherCar car, out CarPose pose) => car.TryGet(Time.unscaledTime, smoothing.Value / 1000f, out pose);
+
+        private static string NameOf(ulong steamId) => ZeepkistNetwork.TryGetPlayer(steamId, out ZeepkistNetworkPlayer player) ? player.GetUserNameNoTag() : steamId.ToString();
 
         private string DescribeCars()
         {
@@ -74,7 +77,7 @@ namespace ZanSample
             if (cars.Count > 0 && !PlayerManager.Instance.instellingen.Settings.online_drawOthers) text += "\nOther players are hidden in the game's online settings";
             foreach (var other in cars)
             {
-                string name = ZeepkistNetwork.TryGetPlayer(other.Key, out ZeepkistNetworkPlayer player) ? player.GetUserNameNoTag() : other.Key.ToString();
+                string name = NameOf(other.Key);
                 if (!TryGetPose(other.Value, out CarPose pose)) { text += $"\n{name}: not driving"; continue; }
                 if (Camera.main != null) text += $"\n{name}: {Vector3.Distance(pose.Position, Camera.main.transform.position):0} m away";
                 if (other.Value.Ghost != null) text += $", the game's ghost is {Vector3.Distance(pose.Position, other.Value.GamePosition):0.0} m off";
@@ -99,6 +102,7 @@ namespace ZanSample
             {
                 if (!Find(__instance, out __state)) return;
                 bool show = instance.TryGetPose(__state, out CarPose pose) && instance.realtime.Value;
+                if (show && instance.latencies.TryGetValue(__instance.player.SteamID, out Latency latency)) latency.Shown(pose.Time);
                 __state.BeforeUpdate(__instance, show ? pose : (CarPose?)null);
             }
 
