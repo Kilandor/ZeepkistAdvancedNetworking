@@ -30,6 +30,9 @@ public sealed class Settings
     /// <summary>Lets programs on this machine join without Steam, for tests. Only works with the Development environment.</summary>
     public bool TestLogins { get; set; }
 
+    /// <summary>How many days the logs of who connected and joined are kept. 0 writes none.</summary>
+    public int LogDays { get; set; } = 7;
+
     public int TicksPerSecond { get; set; } = 30;
     /// <summary>A dropped player leaves the room after this long, and a listing without a connected player is hidden.</summary>
     public double LostAfterSeconds { get; set; } = 30;

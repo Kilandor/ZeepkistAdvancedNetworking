@@ -53,7 +53,7 @@ public sealed class UdpServer : INetEventListener, IDisposable
 
     public void OnPeerDisconnected(NetPeer peer, DisconnectInfo info)
     {
-        if (links.TryRemove(peer, out var entry)) relay.Lost(entry.link);
+        if (links.TryRemove(peer, out var entry)) relay.Lost(entry.link, info.Reason.ToString());
         layer.Forget(peer);
     }
 
@@ -94,15 +94,16 @@ public sealed class WebSocketLink(WebSocket socket) : ILink
         var buffer = new byte[16 * 1024];
         using var message = new MemoryStream();
         Session session = null;
+        string why = "bad start";
         using var helloTimer = new Timer(_ => { if (session == null) Close(); }, null, 10_000, Timeout.Infinite);
         try
         {
             while (true)
             {
                 WebSocketReceiveResult part = await socket.ReceiveAsync(buffer, both.Token);
-                if (part.MessageType != WebSocketMessageType.Binary) break;
+                if (part.MessageType != WebSocketMessageType.Binary) { why = "closed by the player"; break; }
                 message.Write(buffer, 0, part.Count);
-                if (message.Length > (session == null ? 1024 : Wire.MaxFrame)) break;
+                if (message.Length > (session == null ? 1024 : Wire.MaxFrame)) { why = "message too large"; break; }
                 if (!part.EndOfMessage) continue;
                 byte[] frame = message.ToArray();
                 message.SetLength(0);
@@ -120,8 +121,8 @@ public sealed class WebSocketLink(WebSocket socket) : ILink
                 relay.Received(this, session, frame);
             }
         }
-        catch (Exception e) when (e is OperationCanceledException or WebSocketException or IOException) { }
-        relay.Lost(this);
+        catch (Exception e) when (e is OperationCanceledException or WebSocketException or IOException) { why = e is OperationCanceledException ? "closed by the relay" : "connection broke"; }
+        relay.Lost(this, why);
         outgoing.Writer.TryComplete();
         stop.Cancel();
         await sender;

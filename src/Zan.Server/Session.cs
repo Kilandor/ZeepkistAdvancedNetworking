@@ -41,7 +41,7 @@ public sealed class Session
     public SecureChannel Channel;
     public ILink Link;
     public long LostAt = Environment.TickCount64, HeardAt = Environment.TickCount64, LastNotice;
-    public bool Ended;
+    public bool Ended, WasOnline;
     public LaneSet Lanes = new();
 
     public readonly Dictionary<byte, OpenMod> Mods = [];
@@ -106,6 +106,8 @@ public sealed class Member
     public readonly HashSet<Member> KnownTo = [];
     public readonly Dictionary<byte, LatestValue> Latest = [];
     public long BundledUpTo;
+    /// <summary>For the log: position-like updates from this player, and when the last came.</summary>
+    public long Updates, LastUpdate;
 
     public ulong SteamId => Session.SteamId;
     public void Send(ZanWriter message) => Session.Send(Wire.RoomLane(Handle), message);

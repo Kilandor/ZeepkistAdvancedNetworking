@@ -71,7 +71,7 @@ namespace ZAN.Client
         }
 
         public void OnPeerConnected(NetPeer p) => connected.TrySetResult(true);
-        public void OnPeerDisconnected(NetPeer p, DisconnectInfo info) { if (!connected.TrySetResult(false) && !closing) Lost(this); }
+        public void OnPeerDisconnected(NetPeer p, DisconnectInfo info) { if (connected.Task.IsCompleted) Problem = info.Reason.ToString(); if (!connected.TrySetResult(false) && !closing) Lost(this); }
         public void OnNetworkReceive(NetPeer p, NetPacketReader reader, byte lane, DeliveryMethod method) => Received(this, reader.GetRemainingBytes());
         public void OnNetworkLatencyUpdate(NetPeer p, int latency) => ResendTuning.Update(p, latency);
         public void OnConnectionRequest(ConnectionRequest request) => request.RejectForce();
@@ -130,7 +130,7 @@ namespace ZAN.Client
                         Array.Resize(ref buffer, have * 2);
                     }
                     WebSocketReceiveResult part = await socket.ReceiveAsync(new ArraySegment<byte>(buffer, have, buffer.Length - have), stop.Token).ConfigureAwait(false);
-                    if (part.MessageType == WebSocketMessageType.Close) break;
+                    if (part.MessageType == WebSocketMessageType.Close) { Problem = "closed by the relay"; break; }
                     have += part.Count;
                     if (!part.EndOfMessage) continue;
                     var frame = new byte[have];
@@ -139,7 +139,7 @@ namespace ZAN.Client
                     Received(this, frame);
                 }
             }
-            catch (Exception) { }
+            catch (Exception e) { Problem = Problem ?? e.GetBaseException().Message; }
             End();
         }
 

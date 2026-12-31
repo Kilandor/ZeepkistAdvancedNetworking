@@ -9,7 +9,7 @@ namespace ZanSample
     /// A small ZAN mod: every player counts with a key, the lobby's host keeps the total, and late joiners see it at once.
     /// Plugin.Cars.cs shows the other players' cars in realtime.
     /// </summary>
-    [BepInPlugin("com.kilandor.zansample", "ZanSample", "0.2.1")]
+    [BepInPlugin("com.kilandor.zansample", "ZanSample", "0.2.2")]
     [BepInDependency("com.kilandor.zan")]
     [BepInDependency("DevLauncher", BepInDependency.DependencyFlags.SoftDependency)]
     public partial class Plugin : BaseUnityPlugin
@@ -19,6 +19,7 @@ namespace ZanSample
 
         private IZanMod zan;
         private IZanRoom room;
+        private bool noKey;
         private ConfigEntry<bool> showBox;
         private ConfigEntry<KeyCode> countKey, boxKey;
 
@@ -29,8 +30,9 @@ namespace ZanSample
             countKey = Config.Bind("General", "Count key", KeyCode.F8, "Adds one to the total everyone sees.");
             showBox = Config.Bind("General", "Show box", false, "Shows the box with the total and the other players' cars at the top of the screen.");
             boxKey = Config.Bind("General", "Box key", KeyCode.Home, "Shows or hides the box.");
-            zan = Zan.Register(this, key.Value);
-            zan.StatusChanged += () => Logger.LogInfo($"ZAN says: {zan.Status} {zan.StatusMessage}");
+            noKey = string.IsNullOrWhiteSpace(key.Value);
+            zan = Zan.Register(this, key.Value.Trim());
+            zan.StatusChanged += () => OnStatus();
 
             // Joins now or as soon as the player is in a lobby and the relay answers, and again in every next lobby.
             room = zan.JoinRoom(new ZanRoomOptions { HostMode = ZanHostMode.GameHost, EveryLobby = true });
@@ -45,6 +47,15 @@ namespace ZanSample
             if (BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey("DevLauncher")) RegisterTestCommands();
 #endif
         }
+
+        /// <summary>A player who isn't told why nothing happens thinks the mod is broken.</summary>
+        private void OnStatus()
+        {
+            Logger.LogInfo($"ZAN says: {zan.Status} {zan.StatusMessage}");
+            if (zan.Status == ZanModStatus.Refused) PlayerManager.Instance.messenger.LogError(WhyRefused, 10);
+        }
+
+        private string WhyRefused => noKey ? "ZAN sample has no key. Paste it in Zeep Settings > ZanSample > Key and restart the game." : "ZAN sample can't connect: " + zan.StatusMessage;
 
         private int Total => room.GetState("total") is byte[] data ? new ZanReader(data).Int() : 0;
 
@@ -64,7 +75,7 @@ namespace ZanSample
         private void OnGUI()
         {
             if (!showBox.Value) return;
-            string text = room.State != ZanRoomState.Joined ? "Not in a room" : room.IsPaused ? "Waiting for the lobby's host to have this mod"
+            string text = zan.Status == ZanModStatus.Refused ? WhyRefused : room.State != ZanRoomState.Joined ? "Not in a room" : room.IsPaused ? "Waiting for the lobby's host to have this mod"
                 : $"Total {Total} ({countKey.Value} adds one), {room.PlayerCount} players, " + (room.IsHost ? "you are host" : "host " + room.HostSteamId);
             text = "ZAN sample. " + text + DescribeCars();
             GUI.Box(new Rect(Screen.width / 2 - 260, 10, 520, 10 + 16 * text.Split('\n').Length), text);

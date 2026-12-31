@@ -24,6 +24,8 @@ namespace ZAN.Client
         public Func<string, bool> JoinLobby = _ => false;
         public Action<string> Info = _ => { };
         public Action<string> Warn = _ => { };
+        /// <summary>Everything that helps to work out a problem afterwards. Too much for the game's own log.</summary>
+        public Action<string> Detail = _ => { };
     }
 
     /// <summary>
@@ -56,7 +58,7 @@ namespace ZAN.Client
         private Link link;
         private bool tryUdpNext;
         private int linkFailures, joinFailures;
-        private long stepSince, waitUntil, neededAt = long.MinValue / 2, nextSecond;
+        private long stepSince, waitUntil, neededAt = long.MinValue / 2, nextSecond, nextPingLine;
         private ZanConnection connection = ZanConnection.Idle;
         private bool enabled = true;
 
@@ -119,6 +121,8 @@ namespace ZAN.Client
         public void SetLobby(string id, ulong hostSteamId)
         {
             id = id ?? "";
+            if (id != "" && (id != lobbyId || hostSteamId != gameHost)) options.Detail($"In lobby {id}, its host is {(hostSteamId == 0 ? "not known yet" : hostSteamId.ToString())}");
+            else if (id != lobbyId) options.Detail("Not in a lobby");
             gameHost = hostSteamId;
             if (id == lobbyId) return;
             lobbyId = id;
@@ -284,6 +288,8 @@ namespace ZAN.Client
         private void LinkFailed()
         {
             bool wasOnline = step == Step.Online, wasUdp = link.IsUdp;
+            if (wasOnline) options.Info($"Lost the connection over {Transport}: {link.Problem ?? "no reason given"}");
+            else if (step == Step.Greeting) options.Detail($"The relay didn't answer over {(wasUdp ? "UDP" : "WebSocket")}");
             link.Close();
             link = null;
             pingsOut.Clear();
@@ -362,6 +368,12 @@ namespace ZAN.Client
             foreach (uint number in pingsOut.Where(p => now - p.Value > 2000).Select(p => p.Key).ToArray()) { pingsOut.Remove(number); lastPing = -1; }
             Stats.CloseSecond(step == Step.Online ? lastPing : -2);
             if (step != Step.Online) return;
+            if (now >= nextPingLine)
+            {
+                nextPingLine = now + 60_000;
+                int lost = Stats.Seconds.Count(s => s.Ping == -1);
+                if (Stats.Ping >= 0 || lost > 0) options.Detail($"Ping {Stats.Ping} ms over {Transport}, {lost} lost in the last minute");
+            }
             pingsOut[++pingNumber] = now;
             var w = new ZanWriter().Byte((byte)Frame.Loose).Byte((byte)Op.Ping).UInt(pingNumber);
             lanes.WriteReceived(w);
@@ -379,6 +391,7 @@ namespace ZAN.Client
                     if (step != Step.Greeting) return;
                     lanes.ReadConfirmed(r);
                     Go(Step.Online);
+                    options.Detail("Online over " + Transport);
                     linkFailures = 0;
                     foreach (byte[] kept in lanes.Unconfirmed()) link.Send(kept);
                     sentGameHost = 0; // report the host again, the relay may have stopped counting this player
@@ -386,7 +399,7 @@ namespace ZAN.Client
                 case Frame.Gone:
                     byte reason = r.Byte();
                     DropSession();
-                    if (reason == 0) { Join(); return; }
+                    if (reason == 0) { options.Info("The relay no longer knows this connection, joining again."); Join(); return; }
                     RefusedBecause = reason == 1 ? "The same Steam account joined from somewhere else." : "You were removed from the relay.";
                     Go(Step.Refused);
                     break;

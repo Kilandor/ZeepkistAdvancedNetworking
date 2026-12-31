@@ -17,11 +17,12 @@ namespace ZAN.Mod
     [BepInPlugin(Id, "ZeepkistAdvancedNetworking", Version)]
     public sealed class Plugin : BaseUnityPlugin
     {
-        public const string Id = "com.kilandor.zan", Version = "0.1.1";
+        public const string Id = "com.kilandor.zan", Version = "0.1.2";
 
         private ZanCore core;
         private ConfigEntry<bool> on;
         private Display display;
+        private LogFile log;
         private float nextLobbyCheck;
 
         private void Awake()
@@ -29,13 +30,16 @@ namespace ZAN.Mod
             on = Config.Bind("1. General", "Enabled", true, "Lets mods that use ZAN connect to its relay. Off: those mods act as if nobody else is there.");
             ConfigEntry<string> server = Config.Bind("1. General", "Relay address", "https://zan.zeepkist.kilandor.com", "Only change this for testing. Needs a restart.");
             ConfigEntry<bool> onlyWebSocket = Config.Bind("1. General", "Never use UDP", false, "Only use the slower fallback connection. Try this when the connection keeps dropping. Needs a restart.");
+            log = new LogFile(Path.Combine(Paths.BepInExRootPath, "ZAN.log"));
+            log.Write($"Zeepkist Advanced Networking {Version}, relay {server.Value}{(on.Value ? "" : ", switched off")}{(onlyWebSocket.Value ? ", never UDP" : "")}");
             core = new ZanCore(new ClientOptions
             {
                 Server = server.Value, Version = Version, OnlyWebSocket = onlyWebSocket.Value,
-                GetTicket = GetTicket, Identify = Identify, JoinLobby = JoinLobby, Info = Logger.LogInfo, Warn = Logger.LogWarning
+                GetTicket = GetTicket, Identify = Identify, JoinLobby = JoinLobby, Detail = log.Write,
+                Info = text => { Logger.LogInfo(text); log.Write(text); }, Warn = text => { Logger.LogWarning(text); log.Write("Warning: " + text); }
             });
             core.Enabled = on.Value;
-            on.SettingChanged += (_, __) => core.Enabled = on.Value;
+            on.SettingChanged += (_, __) => { core.Enabled = on.Value; log.Write(on.Value ? "Switched on" : "Switched off"); };
             display = new Display(Config, core);
             Zan.Service = core;
             ZeepkistNetwork.ConnectedToGameServer += CheckLobbyNow;
@@ -66,6 +70,8 @@ namespace ZAN.Mod
             ZeepkistNetwork.ConnectedToGameServer -= CheckLobbyNow;
             ZeepkistNetwork.DisconnectedFromGameServer -= LeftLobby;
             core?.Dispose();
+            log?.Write("Closed");
+            log?.Dispose();
         }
 
         /// <summary>The ticket proves to the relay who this is. It is bound to "zan", so nobody can use it anywhere else.</summary>
