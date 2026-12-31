@@ -1,0 +1,354 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using ZAN.Protocol;
+
+namespace ZAN.Client
+{
+    internal sealed class ClientRoom : IZanRoom
+    {
+        private sealed class Outgoing { public byte[] Frame; public long SentAt; public int Repeats; public ushort Number; }
+
+        /// <summary>What a room looked like before the relay lost it, so it can be put back.</summary>
+        private sealed class Backup { public Dictionary<string, byte[]> State; public byte[] Listing; public Dictionary<ulong, uint> Groups; public bool WasHost; public long Until; }
+
+        private readonly ClientMod mod;
+        private readonly ZanRoomOptions options;
+        private ZanHostMode hostMode;
+        private bool requested, created;
+        private string sitsOutLobby;
+
+        private readonly Dictionary<byte, ulong> players = new Dictionary<byte, ulong>();
+        private readonly HashSet<ulong> announced = new HashSet<ulong>();
+        private readonly Dictionary<ulong, uint> groups = new Dictionary<ulong, uint>();
+        private readonly Dictionary<string, byte[]> state = new Dictionary<string, byte[]>();
+        private readonly Dictionary<byte, Outgoing> outgoing = new Dictionary<byte, Outgoing>();
+        private readonly Dictionary<(byte player, byte stream), ushort> newest = new Dictionary<(byte, byte), ushort>();
+        private byte[] listing;
+        private Backup backup;
+
+        public ushort Handle { get; private set; }
+        public string Name { get; }
+        public ZanRoomState State { get; private set; } = ZanRoomState.Waiting;
+        public int PlayerCount { get; private set; }
+        public ulong HostSteamId { get; private set; }
+        public bool IsHost => State == ZanRoomState.Joined && HostSteamId != 0 && HostSteamId == mod.Core.SteamId;
+        public bool IsPaused { get; private set; }
+        public uint MyGroups => groups.TryGetValue(mod.Core.SteamId, out uint mask) ? mask : 0;
+        public IReadOnlyCollection<string> StateKeys => state.Keys.ToArray();
+
+        /// <summary>An every-lobby room that was closed waits for the next lobby.</summary>
+        public bool SitsOut => sitsOutLobby != null && sitsOutLobby == mod.Core.LobbyId;
+
+        public event Action Joined;
+        public event Action<ZanCloseReason> Closed;
+        public event Action PlayerCountChanged;
+        public event Action<ulong> PlayerJoined;
+        public event Action<ulong> PlayerLeft;
+        public event Action HostChanged;
+        public event Action Paused;
+        public event Action Resumed;
+        public event Action GroupsChanged;
+        public event Action<ZanMessage> MessageReceived;
+        public event Action<ZanMessage> LatestReceived;
+        public event Action<string> StateChanged;
+
+        public ClientRoom(ClientMod mod, string name, ZanRoomOptions options)
+        {
+            this.mod = mod;
+            Name = name;
+            // Copied, so later changes to the mod's object do nothing.
+            this.options = new ZanRoomOptions { Name = name, HostMode = options.HostMode, HostTransfer = options.HostTransfer, PauseLimitSeconds = options.PauseLimitSeconds, EveryLobby = options.EveryLobby };
+        }
+
+        private ZanWriter Start(Op op) => new ZanWriter().Byte((byte)op).UShort(Handle);
+        private void Send(ZanWriter message) => mod.Core.SendReliable(Wire.RoomLane(Handle), message, mod.Id);
+
+        // ---- Joining and leaving ----
+
+        public void WhileOnline()
+        {
+            string lobby = mod.Core.LobbyId;
+            if (State != ZanRoomState.Waiting || requested || lobby == "" || SitsOut) return;
+            requested = true;
+            Handle = mod.Core.NextHandle();
+            Send(Start(Op.JoinRoom).Byte(mod.Slot).String(lobby).String(Name).Byte((byte)options.HostMode).Bool(options.HostTransfer).Int(options.PauseLimitSeconds)
+                .Bool(backup != null).Bool(backup?.WasHost == true));
+        }
+
+        public void LobbyChanged()
+        {
+            backup = null;
+            sitsOutLobby = null;
+            requested = false;
+            Handle = 0; // late answers about the old lobby are ignored. The relay takes the player out by itself
+            if (State == ZanRoomState.Joined) Finish(ZanCloseReason.LeftLobby, !options.EveryLobby);
+        }
+
+        /// <summary>The relay restarted or forgot this player. Remember everything and join again.</summary>
+        public void SessionLost()
+        {
+            requested = false;
+            Handle = 0;
+            if (State == ZanRoomState.Joined) Rejoin();
+        }
+
+        private void Rejoin()
+        {
+            backup = new Backup { State = new Dictionary<string, byte[]>(state), Listing = listing, Groups = new Dictionary<ulong, uint>(groups), WasHost = IsHost, Until = ZanCore.Now + 120_000 };
+            ulong[] known = announced.ToArray();
+            Clear();
+            State = ZanRoomState.Waiting;
+            requested = false;
+            Handle = 0;
+            foreach (ulong player in known) mod.Raise(PlayerLeft, player);
+        }
+
+        private void Clear()
+        {
+            players.Clear(); announced.Clear(); groups.Clear(); state.Clear(); outgoing.Clear(); newest.Clear();
+            listing = null;
+            PlayerCount = 0;
+            HostSteamId = 0;
+            IsPaused = false;
+        }
+
+        private void Finish(ZanCloseReason reason, bool forGood)
+        {
+            Clear();
+            State = forGood ? ZanRoomState.Closed : ZanRoomState.Waiting;
+            if (forGood) mod.Rooms.Remove(this);
+            mod.Raise(Closed, reason);
+        }
+
+        public void SendLeave() { if (Handle != 0) Send(Start(Op.LeaveRoom)); }
+
+        public void Leave()
+        {
+            if (State == ZanRoomState.Closed) return;
+            if (mod.Core.HasSession && requested) SendLeave();
+            requested = false;
+            Finish(ZanCloseReason.Left, true);
+        }
+
+        // ---- From the relay ----
+
+        public void Received(Op op, ZanReader r)
+        {
+            switch (op)
+            {
+                case Op.RoomJoined: OnJoined(r); break;
+                case Op.RoomClosed: OnClosed((ZanCloseReason)r.Byte(), r.String()); break;
+                case Op.Count:
+                    PlayerCount = (int)r.Packed();
+                    mod.Raise(PlayerCountChanged);
+                    break;
+                case Op.Player:
+                    byte index = r.Byte();
+                    ulong id = r.ULong();
+                    players[index] = id;
+                    foreach (var key in newest.Keys.Where(k => k.player == index).ToArray()) newest.Remove(key);
+                    Announce(id);
+                    break;
+                case Op.PlayerLeft:
+                    if (!players.TryGetValue(r.Byte(), out ulong gone)) break;
+                    foreach (byte i in players.Where(p => p.Value == gone).Select(p => p.Key).ToArray()) players.Remove(i);
+                    groups.Remove(gone);
+                    if (announced.Remove(gone)) mod.Raise(PlayerLeft, gone);
+                    break;
+                case Op.Host: OnHost(r.ULong(), r.Bool()); break;
+                case Op.Groups: OnGroups(r.ULong(), r.UInt()); break;
+                case Op.State:
+                    string name = r.String();
+                    byte[] data = r.Bytes();
+                    if (data == null) state.Remove(name); else state[name] = data;
+                    mod.Raise(StateChanged, name);
+                    break;
+                case Op.Message:
+                    if (players.TryGetValue(r.Byte(), out ulong sender))
+                        mod.Raise(MessageReceived, new ZanMessage { SenderSteamId = sender, Type = r.UShort(), ServerTime = r.Long(), Data = r.Rest() });
+                    break;
+                case Op.Bundle: OnBundle(r); break;
+            }
+        }
+
+        private void OnJoined(ZanReader r)
+        {
+            r.Byte(); // this player's own number
+            hostMode = (ZanHostMode)r.Byte();
+            created = r.Bool();
+            PlayerCount = (int)r.Packed();
+            HostSteamId = r.ULong();
+            IsPaused = r.Bool();
+            state.Clear();
+            for (uint left = r.Packed(); left > 0; left--) state[r.String()] = r.Bytes();
+            State = ZanRoomState.Joined;
+            if (hostMode != options.HostMode) mod.Core.Options.Warn($"{mod.Id}: room \"{Name}\" was opened with host mode {hostMode}, not {options.HostMode}. Another version of the mod probably started it.");
+            if (backup != null && hostMode == ZanHostMode.None && created) Restore();
+            mod.Raise(Joined);
+            foreach (string key in state.Keys.ToArray()) if (State == ZanRoomState.Joined) mod.Raise(StateChanged, key);
+        }
+
+        private void OnClosed(ZanCloseReason reason, string why)
+        {
+            if (reason == ZanCloseReason.TimedOut) { if (State == ZanRoomState.Joined) Rejoin(); else { requested = false; Handle = 0; } return; }
+            Handle = 0;
+            requested = false;
+            // The lobby changed while the request was on its way: just ask again.
+            if (reason == ZanCloseReason.LeftLobby) { if (State == ZanRoomState.Joined) Rejoin(); return; }
+            if (reason == ZanCloseReason.Refused || reason == ZanCloseReason.RoomFull) mod.Core.Options.Warn($"{mod.Id}: can't be in room \"{Name}\": {why}");
+            sitsOutLobby = mod.Core.LobbyId;
+            backup = null;
+            Finish(reason, !options.EveryLobby);
+        }
+
+        private void Announce(ulong id)
+        {
+            if (id == mod.Core.SteamId || !announced.Add(id)) return;
+            if (IsHost) mod.Raise(PlayerJoined, id);
+        }
+
+        private void OnHost(ulong host, bool paused)
+        {
+            bool changed = host != HostSteamId, wasPaused = IsPaused;
+            HostSteamId = host;
+            IsPaused = paused;
+            if (IsHost && changed)
+            {
+                if (backup != null) Restore();
+                // A new host learns about players who never sent anything.
+                foreach (ulong known in announced.ToArray()) mod.Raise(PlayerJoined, known);
+            }
+            if (changed) mod.Raise(HostChanged);
+            if (paused && !wasPaused) mod.Raise(Paused);
+            if (!paused && wasPaused) mod.Raise(Resumed);
+        }
+
+        private void OnGroups(ulong player, uint mask)
+        {
+            bool changed = (groups.TryGetValue(player, out uint before) ? before : 0) != mask;
+            groups[player] = mask;
+            // After a relay restart players come back one by one, without their groups.
+            if (IsHost && mask == 0 && backup != null && backup.Groups.TryGetValue(player, out uint old) && old != 0) { backup.Groups.Remove(player); SetGroups(player, old); return; }
+            if (changed && player == mod.Core.SteamId) mod.Raise(GroupsChanged);
+        }
+
+        /// <summary>Puts state and listing back after the relay lost them. Only when nobody else did.</summary>
+        private void Restore()
+        {
+            if (state.Count == 0)
+            {
+                foreach (var pair in backup.State) Send(Start(Op.SetState).String(pair.Key).Bytes(pair.Value));
+                if (backup.Listing != null) { listing = backup.Listing; Send(Start(Op.SetListing).Bytes(listing)); }
+            }
+            if (backup.Groups.TryGetValue(mod.Core.SteamId, out uint mine) && mine != 0) Send(Start(Op.SetGroups).ULong(mod.Core.SteamId).UInt(mine));
+        }
+
+        private void OnBundle(ZanReader r)
+        {
+            long time = r.Long();
+            while (r.Remaining > 0 && State == ZanRoomState.Joined)
+            {
+                byte player = r.Byte(), stream = r.Byte();
+                ushort number = r.UShort();
+                uint age = r.Packed();
+                byte[] data = r.Bytes();
+                if (!players.TryGetValue(player, out ulong sender)) continue; // the introduction is still on its way
+                if (newest.TryGetValue((player, stream), out ushort last) && (short)(number - last) <= 0) continue;
+                newest[(player, stream)] = number;
+                mod.Raise(LatestReceived, new ZanMessage { SenderSteamId = sender, Type = stream, ServerTime = time - age, Data = data });
+            }
+        }
+
+        public void Tick(long now)
+        {
+            if (backup != null && now > backup.Until) backup = null;
+            if (State != ZanRoomState.Joined) return;
+            // The last value before a pause may have been lost, so it goes out twice more.
+            foreach (Outgoing o in outgoing.Values)
+            {
+                if (o.Repeats >= 2 || now - o.SentAt < (o.Repeats == 0 ? 200 : 1000)) continue;
+                o.Repeats++;
+                o.SentAt = now;
+                mod.Core.SendLoose(o.Frame, mod.Id);
+            }
+        }
+
+        // ---- From the mod ----
+
+        private bool Controls => hostMode == ZanHostMode.None || IsHost;
+
+        private ZanSendResult Allowed(int bytes, int most, bool needsControl, int sending = -1)
+        {
+            if (State != ZanRoomState.Joined) return ZanSendResult.NotJoined;
+            if (bytes > most) return ZanSendResult.TooLarge;
+            if (needsControl && !Controls) return ZanSendResult.NotHost;
+            if (mod.Core.IsBackedUp || !mod.Messages.Take(1) || !mod.Bytes.Take((sending < 0 ? bytes : sending) + 20)) return ZanSendResult.TooFast;
+            return ZanSendResult.Sent;
+        }
+
+        private static ZanWriter Target(ZanWriter w, ZanTarget target)
+        {
+            w.Byte((byte)target.Type);
+            if (target.Type == ZanTarget.Kind.Player) w.ULong(target.Value);
+            else if (target.Type == ZanTarget.Kind.Groups) w.UInt((uint)target.Value);
+            return w;
+        }
+
+        public ZanSendResult Send(ushort type, byte[] data, ZanTarget target = default)
+        {
+            data = data ?? Array.Empty<byte>();
+            ZanSendResult result = Allowed(data.Length, mod.Limits?.MessageBytes ?? 0, false);
+            if (result == ZanSendResult.Sent) Send(Target(Start(Op.Send), target).UShort(type).Raw(data, 0, data.Length));
+            return result;
+        }
+
+        public ZanSendResult SendLatest(byte stream, byte[] data, ZanTarget target = default)
+        {
+            data = data ?? Array.Empty<byte>();
+            if (State != ZanRoomState.Joined) return ZanSendResult.NotJoined;
+            if (data.Length > Wire.MaxLatest) return ZanSendResult.TooLarge;
+            if (!outgoing.TryGetValue(stream, out Outgoing o))
+            {
+                if (outgoing.Count >= 32) return ZanSendResult.TooLarge;
+                o = new Outgoing();
+            }
+            if (!mod.Latest.Take(1) || !mod.Bytes.Take(data.Length + 12)) return ZanSendResult.TooFast;
+            outgoing[stream] = o;
+            o.Number++;
+            o.Frame = Target(new ZanWriter(data.Length + 24).Byte((byte)Frame.Loose).Byte((byte)Op.Latest).UShort(Handle).Byte(stream).UShort(o.Number), target).Raw(data, 0, data.Length).ToArray();
+            o.SentAt = ZanCore.Now;
+            o.Repeats = 0;
+            mod.Core.SendLoose(o.Frame, mod.Id);
+            return ZanSendResult.Sent;
+        }
+
+        public ZanSendResult SetState(string key, byte[] data)
+        {
+            if (string.IsNullOrEmpty(key) || key.Length > 64) throw new ArgumentException("State names have 1 to 64 characters.", nameof(key));
+            int others = state.Where(s => s.Key != key).Sum(s => s.Key.Length + s.Value.Length), size = data == null ? 0 : key.Length + data.Length;
+            ZanSendResult result = Allowed(others + size, mod.Limits?.StateBytes ?? 0, true, size);
+            if (result == ZanSendResult.Sent) Send(Start(Op.SetState).String(key).Bytes(data));
+            return result;
+        }
+
+        public byte[] GetState(string key) => state.TryGetValue(key, out byte[] data) ? data : null;
+
+        public ZanSendResult SetGroups(ulong steamId, uint mask)
+        {
+            if (hostMode == ZanHostMode.None && steamId != mod.Core.SteamId) return ZanSendResult.NotHost;
+            ZanSendResult result = Allowed(12, 100, true);
+            if (result == ZanSendResult.Sent) Send(Start(Op.SetGroups).ULong(steamId).UInt(mask));
+            return result;
+        }
+
+        public ZanSendResult SetListing(byte[] data)
+        {
+            ZanSendResult result = Allowed(data?.Length ?? 0, mod.Limits?.ListingBytes ?? 0, true);
+            if (result != ZanSendResult.Sent) return result;
+            listing = data;
+            Send(Start(Op.SetListing).Bytes(data));
+            return result;
+        }
+    }
+}

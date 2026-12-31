@@ -1,0 +1,143 @@
+using ZAN.Protocol;
+
+namespace ZAN.Server;
+
+/// <summary>One way to reach a client: UDP or WebSocket.</summary>
+public interface ILink
+{
+    /// <summary>The session this link proved to be, or 0 when only the token in the first message can tell.</summary>
+    ulong ProvenSession { get; }
+    string Name { get; }
+    /// <summary>Gets position bundles at half the rate.</summary>
+    bool IsSlow { get; }
+    void Send(byte[] frame);
+    void Close();
+}
+
+/// <summary>A mod this player registered.</summary>
+public sealed class OpenMod
+{
+    public ModRecord Record;
+    public string Version, Key, ClaimedId;
+    public Limits Limits;
+    public Bucket Messages, Latest, Bytes;
+
+    public void SetLimits(Limits limits)
+    {
+        Limits = limits;
+        // The client holds itself to the limits, so the server leaves some room for timing.
+        Messages = new Bucket(limits.MessagesPerSecond * 1.5);
+        Latest = new Bucket(limits.LatestPerSecond * 1.5);
+        Bytes = new Bucket(limits.BytesPerSecond * 1.5);
+    }
+}
+
+/// <summary>A player with a checked Steam ID. Survives short drops and the switch between UDP and WebSocket.</summary>
+public sealed class Session
+{
+    public ulong Id, SteamId;
+    public byte[] Token, Key;
+    public string Ip;
+    public SecureChannel Channel;
+    public ILink Link;
+    public long LostAt = Environment.TickCount64, HeardAt = Environment.TickCount64, LastNotice;
+    public bool Ended;
+    public LaneSet Lanes = new();
+
+    public readonly Dictionary<byte, OpenMod> Mods = [];
+    public readonly Dictionary<ushort, Member> Rooms = [];
+    public string LobbyId = "";
+    public ulong ReportedHost;
+
+    public readonly Bucket Control = new(10, 6);
+    public Bucket Bytes;
+
+    public bool IsLost => Link == null;
+    public double LostSeconds => Link != null ? 0 : (Environment.TickCount64 - LostAt) / 1000.0;
+
+    /// <summary>Sends now, or after the next reconnect.</summary>
+    public void Send(byte lane, ZanWriter message)
+    {
+        if (Ended) return;
+        byte[] frame = Lanes.Pack(lane, message.ToArray());
+        Link?.Send(frame);
+    }
+
+    // Counted on the network threads, so a flood never fills the relay's queue.
+    private long windowStart;
+    private int windowFrames, windowBytes;
+    public bool AcceptsFrame(int bytes)
+    {
+        long now = Environment.TickCount64;
+        if (now - Interlocked.Read(ref windowStart) >= 1000)
+        {
+            Interlocked.Exchange(ref windowStart, now);
+            Interlocked.Exchange(ref windowFrames, 0);
+            Interlocked.Exchange(ref windowBytes, 0);
+        }
+        return Interlocked.Increment(ref windowFrames) <= 5000 && Interlocked.Add(ref windowBytes, bytes) <= 6_000_000;
+    }
+}
+
+public sealed class LatestValue
+{
+    public ushort Number;
+    public byte[] Data;
+    public ZanTarget Target;
+    public long ReceivedAt;
+    /// <summary>The tick this value should next go out in, and how often it was repeated.</summary>
+    public long SendTick;
+    public int Repeats;
+}
+
+/// <summary>A player in a room.</summary>
+public sealed class Member
+{
+    public Session Session;
+    public OpenMod Mod;
+    public Room Room;
+    /// <summary>The number the client uses for this room.</summary>
+    public ushort Handle;
+    /// <summary>Short number for the player within the room.</summary>
+    public byte Index;
+    public uint Groups;
+    public bool WasHost;
+    /// <summary>Who has been told that this player is here.</summary>
+    public readonly HashSet<Member> KnownTo = [];
+    public readonly Dictionary<byte, LatestValue> Latest = [];
+    public long BundledUpTo;
+
+    public ulong SteamId => Session.SteamId;
+    public void Send(ZanWriter message) => Session.Send(Wire.RoomLane(Handle), message);
+    public ZanWriter Start(Op op) => new ZanWriter().Byte((byte)op).UShort(Handle);
+}
+
+public sealed class Room
+{
+    public (string mod, string lobby, string name) Key;
+    public ModRecord Record;
+    public Limits Limits;
+    public ZanHostMode HostMode;
+    public bool HostTransfer;
+    public int PauseLimitSeconds;
+    /// <summary>Made by players coming back after a relay restart.</summary>
+    public bool Restored;
+    public long CreatedAt = Environment.TickCount64, PausedAt;
+    public Member Host;
+    public readonly List<Member> Members = [];
+    public readonly SortedDictionary<string, byte[]> State = new(StringComparer.Ordinal);
+    public int StateBytes;
+    public byte[] Listing;
+    public byte NextIndex;
+
+    public bool IsPaused => HostMode == ZanHostMode.GameHost && Host == null;
+    /// <summary>Whether this player may change state, groups and the listing.</summary>
+    public bool Controls(Member m) => HostMode == ZanHostMode.None || Host == m;
+}
+
+public sealed class Lobby
+{
+    public ulong Host;
+    public readonly HashSet<Session> Sessions = [];
+    public readonly HashSet<Room> Rooms = [];
+}

@@ -1,0 +1,327 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using Xunit;
+using ZAN;
+using ZAN.Server;
+
+namespace Zan.Tests;
+
+public class RelayTests
+{
+    private static byte[] B(string s) => System.Text.Encoding.UTF8.GetBytes(s);
+
+    [Theory]
+    [InlineData(false, "UDP")]
+    [InlineData(true, "WebSocket")]
+    public async Task MessagesReachTheRightPlayers(bool ws, string transport)
+    {
+        await using World w = await World.Start();
+        Player a = w.Add(1, onlyWebSocket: ws).Join(ZanHostMode.AnyPlayer), b = w.Add(2, onlyWebSocket: ws), c = w.Add(3, onlyWebSocket: ws);
+        await w.Until(() => a.Room.IsHost, "first player is host");
+        Assert.Equal(1, a.Room.PlayerCount);
+        b.Join(); c.Join();
+        await w.Together(a, b, c);
+        Assert.Equal(transport, a.Core.Transport);
+        Assert.False(b.Room.IsHost);
+        await w.Until(() => a.Events.Contains("in 2") && a.Events.Contains("in 3"), "the host knows who is there");
+        Assert.DoesNotContain(b.Events, e => e.StartsWith("in")); // others are not told
+
+        Assert.Equal(ZanSendResult.Sent, a.Say("all"));
+        await w.Until(() => b.Got == "1:all" && c.Got == "1:all", "everyone got it");
+        b.Say("host", ZanTarget.Host); b.Say("three", ZanTarget.Player(3));
+        await w.Until(() => a.Got == "2:host" && c.Got == "1:all,2:three", "host and private messages");
+
+        Assert.Equal(ZanSendResult.NotHost, b.Room.SetGroups(2, 1));
+        a.Room.SetGroups(3, ZanTarget.GroupMask(4));
+        await w.Until(() => c.Room.MyGroups == 16, "group set");
+        a.Say("group", ZanTarget.Group(4));
+        await w.Until(() => c.Got.EndsWith("1:group"), "group message");
+        b.Say("end");
+        await w.Until(() => a.Got.EndsWith("end") && c.Got.EndsWith("end"), "all done");
+        Assert.Equal("1:all", b.Got);
+        a.Room.SendLatest(1, B("pos")); b.Room.SendLatest(1, B("for host"), ZanTarget.Host);
+        await w.Until(() => b.Latest.Count == 1 && c.Latest.Count == 1 && a.Latest.Count == 1, "positions");
+        await w.For(1.5);
+        Assert.Single(c.Latest);
+        Assert.All(w.Players, p => Assert.InRange(p.Core.Ping, 0, 200));
+    }
+
+    [Fact]
+    public async Task RoomsOfOtherLobbiesModsAndNamesStayApart()
+    {
+        await using World w = await World.Start();
+        string other = Store.NewKey();
+        w.Store.Data.Mods.Add(new ModRecord { Id = "other.mod", Approved = true, Keys = [other] });
+        w.Store.Save();
+        await Task.Delay(1500);
+        Player a = w.Add(1).Join(), b = w.Add(2).Join(), c = w.Add(3, "lobby-2").Join(), d = w.Add(4, id: "other.mod", key: other).Join(), e = w.Add(5).Join(name: "second");
+        await w.Until(() => w.Players.All(p => p.Room.State == ZanRoomState.Joined) && a.Room.PlayerCount == 2, "all joined");
+        a.Say("x"); c.Say("y"); d.Say("z"); e.Say("w");
+        await w.Until(() => b.Got == "1:x", "arrived");
+        await w.For(0.3);
+        Assert.Equal(["", "1:x", "", "", ""], w.Players.Select(p => p.Got));
+    }
+
+    [Fact]
+    public async Task LateJoinersGetStateAndLatestValues()
+    {
+        await using World w = await World.Start();
+        Player a = w.Add(1).Join(ZanHostMode.AnyPlayer);
+        await w.Until(() => a.Room.IsHost, "host");
+        a.Room.SetState("map", B("one")); a.Room.SetState("map", B("two")); a.Room.SetState("gone", B("x")); a.Room.SetState("gone", null);
+        a.Room.SendLatest(3, B("here"));
+        await w.Until(() => a.Room.GetState("map")?.Length == 3 && a.Room.StateKeys.Count == 1, "own state comes back");
+        await w.For(1.6); // past the repeats
+        Player b = w.Add(2).Join();
+        await w.Until(() => b.Room.GetState("map") != null, "state");
+        Assert.Equal("two", System.Text.Encoding.UTF8.GetString(b.Room.GetState("map")));
+        await w.Until(() => b.Latest.Any(m => m.Type == 3 && m.SenderSteamId == 1 && m.Data.Length == 4), "a value sent before joining");
+        Assert.Equal(ZanSendResult.NotHost, b.Room.SetState("map", B("no")));
+        await w.For(1.5);
+        Assert.Single(b.Latest);
+    }
+
+    [Fact]
+    public async Task HostModes()
+    {
+        await using World w = await World.Start();
+        Player a = w.Add(1).Join(ZanHostMode.AnyPlayer, transfer: true);
+        await w.Until(() => a.Room.IsHost, "host");
+        Player b = w.Add(2).Join(ZanHostMode.AnyPlayer, transfer: true);
+        await w.Together(a, b);
+        a.Room.SetState("k", B("v"));
+        a.Room.Leave();
+        await w.Until(() => b.Room.IsHost && b.Room.PlayerCount == 1, "transfer");
+        Assert.DoesNotContain("in 1", b.Events);
+        Assert.NotNull(b.Room.GetState("k"));
+        Assert.Equal(["joined", "host 1", "closed Left"], a.Events.Where(e => !e.StartsWith("in")));
+
+        Player c = w.Add(3, "l2").Join(ZanHostMode.AnyPlayer);
+        await w.Until(() => c.Room.IsHost, "host");
+        Player d = w.Add(4, "l2").Join(ZanHostMode.AnyPlayer);
+        await w.Together(c, d);
+        c.Core.SetLobby(null, 0);
+        await w.Until(() => d.Events.Contains("closed HostLeft") && c.Events.Contains("closed LeftLobby"), "closed without transfer");
+    }
+
+    [Fact]
+    public async Task FollowsTheGameHostAndPauses()
+    {
+        await using World w = await World.Start();
+        Player a = w.Add(1).Join(ZanHostMode.GameHost, pauseLimit: 2), b = w.Add(2).Join(ZanHostMode.GameHost, pauseLimit: 2), c = w.Add(3).Join(ZanHostMode.GameHost, pauseLimit: 2);
+        await w.Together(a, b, c);
+        await w.Until(() => a.Room.IsHost && !b.Room.IsPaused, "game host is host");
+
+        c.Core.SetLobby(World.Lobby, 3); // one client alone claims something else
+        await w.For(0.5);
+        Assert.True(a.Room.IsHost);
+        c.Core.SetLobby(World.Lobby, 1);
+
+        foreach (Player p in w.Players) p.Core.SetLobby(World.Lobby, 99); // someone without the mod
+        await w.Until(() => w.Players.All(p => p.Room.IsPaused && p.Room.HostSteamId == 0), "paused");
+        b.Say("still works");
+        await w.Until(() => a.Got == "2:still works", "message while paused");
+        foreach (Player p in w.Players) p.Core.SetLobby(World.Lobby, 2);
+        await w.Until(() => b.Room.IsHost && !a.Room.IsPaused, "resumed");
+        Assert.Contains("resumed", a.Events);
+        foreach (Player p in w.Players) p.Core.SetLobby(World.Lobby, 99);
+        await w.Until(() => w.Players.All(p => p.Events.Contains("closed PauseLimit")), "pause limit");
+    }
+
+    [Fact]
+    public async Task ListingsAreReadableOutsideALobbyAndDisappear()
+    {
+        await using World w = await World.Start(s => { s.LostAfterSeconds = 1; s.ForgetAfterSeconds = 3; });
+        Player a = w.Add(1).Join(ZanHostMode.GameHost), reader = w.Add(9, null);
+        await w.Until(() => a.Room.IsHost, "host");
+        a.Room.SetListing(B("co-op"));
+        await w.For(0.2);
+        async Task<IReadOnlyList<ZanListing>> Read() { var t = reader.Mod.GetListingsAsync(); await w.Until(() => t.IsCompleted, "answer"); return t.Result; }
+        ZanListing l = Assert.Single(await Read());
+        Assert.Equal(("lobby-1", 1ul, 1, false, "co-op"), (l.LobbyId, l.HostSteamId, l.PlayerCount, l.IsPaused, System.Text.Encoding.UTF8.GetString(l.Data)));
+        Assert.True(reader.Mod.JoinLobby(l));
+        Assert.Equal("lobby-1", reader.AskedLobby);
+        a.Core.SetLobby(World.Lobby, 99);
+        await w.For(0.2);
+        Assert.True(Assert.Single(await Read()).IsPaused);
+        w.Players.Remove(a);
+        a.Core.Dispose();
+        await w.For(0.5);
+        Assert.Empty(await Read());
+    }
+
+    [Fact]
+    public async Task KeysVersionsAndBans()
+    {
+        await using World w = await World.Start();
+        Player ok = w.Add(1).Join(), wrong = w.Add(2, key: "zan_nope").Join(), stolen = w.Add(3, id: "copy.cat").Join(), old = w.Add(4, version: "0.9").Join();
+        await w.Until(() => ok.Room.State == ZanRoomState.Joined && old.Room.State == ZanRoomState.Joined, "joined");
+        await w.Until(() => wrong.Mod.Status == ZanModStatus.Refused && stolen.Mod.Status == ZanModStatus.Refused, "refused");
+        Assert.Contains("another mod", stolen.Mod.StatusMessage);
+        Assert.Contains("copy.cat", File.ReadAllText(Path.Combine(w.Settings.DataFolder, "warnings.log")));
+
+        w.Store.FindMod(World.ModId).BlockedVersions.Add("0.9");
+        w.Store.Data.Bans.Add(new BanRecord { SteamId = 1, Reason = "test" });
+        w.Store.Save();
+        await w.Until(() => old.Events.Contains("closed Refused") && ok.Core.Connection == ZanConnection.Refused, "applied while running");
+        Player again = w.Add(1).Join();
+        await w.Until(() => again.Core.Connection == ZanConnection.Refused, "banned at the door");
+        Assert.Contains("test", again.Core.RefusedBecause);
+
+        w.Store.Data.Mods.Add(new ModRecord { Id = "late", Keys = ["zan_late"], Expires = DateTime.UtcNow.AddDays(-1) });
+        w.Store.Save();
+        await w.For(1.5);
+        Player expired = w.Add(8, id: "late", key: "zan_late").Join();
+        await w.Until(() => expired.Mod.Status == ZanModStatus.Refused, "expired");
+    }
+
+    [Fact]
+    public async Task LimitsHoldOnTheClientAndRoomsFillUp()
+    {
+        await using World w = await World.Start(s => { s.ApprovedLimits.MessagesPerSecond = 10; s.ApprovedLimits.MessageBytes = 100; s.ApprovedLimits.RoomPlayers = 2; });
+        Player a = w.Add(1).Join(), b = w.Add(2).Join();
+        await w.Together(a, b);
+        Assert.Equal(ZanSendResult.TooLarge, a.Room.Send(1, new byte[101]));
+        var results = Enumerable.Range(0, 50).Select(i => a.Say("m" + i)).ToList();
+        int sent = results.Count(r => r == ZanSendResult.Sent);
+        Assert.InRange(sent, 15, 25);
+        Assert.Equal(ZanSendResult.TooFast, results[^1]);
+        await w.Until(() => b.Messages.Count == sent, "everything accepted arrives");
+        Player c = w.Add(3).Join();
+        await w.Until(() => c.Events.Contains("closed RoomFull"), "full");
+    }
+
+    [Fact]
+    public async Task FallsBackWhenUdpIsBlocked()
+    {
+        await using World w = await World.Start(badUdp: true);
+        w.Udp.Blocked = true;
+        Player a = w.Add(1).Join();
+        await w.Until(() => a.Room.State == ZanRoomState.Joined, "joined");
+        Assert.Equal("WebSocket", a.Core.Transport);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    public async Task NothingIsLostWhenUdpDies(int loss)
+    {
+        await using World w = await World.Start(badUdp: true);
+        w.Udp.LossPercent = loss;
+        Player a = w.Add(1).Join(), b = w.Add(2).Join();
+        await w.Together(a, b);
+        Assert.Equal("UDP", a.Core.Transport);
+        int sent = 0;
+        for (int i = 0; i < 200; i++)
+        {
+            if (i == 60) w.Udp.Blocked = true;
+            if (a.Say(sent.ToString()) == ZanSendResult.Sent) sent++;
+            a.Room.SendLatest(0, BitConverter.GetBytes(i));
+            await w.For(0.05);
+        }
+        await w.Until(() => b.Messages.Count >= sent, "all messages", 15);
+        await w.For(0.5);
+        Assert.Equal(200, sent);
+        Assert.Equal(Enumerable.Range(0, sent).Select(i => "1:" + i), b.Got.Split(','));
+        Assert.Equal("WebSocket", b.Core.Transport);
+        Assert.Equal(1, b.Events.Count(e => e == "joined")); // the mod never noticed
+        Assert.DoesNotContain(b.Events, e => e.StartsWith("out"));
+        var numbers = b.Latest.Select(m => BitConverter.ToInt32(m.Data)).ToList();
+        Assert.Equal(numbers.Distinct().Order(), numbers);
+        Assert.Equal(199, numbers[^1]);
+        Assert.False(File.Exists(Path.Combine(w.Settings.DataFolder, "warnings.log")));
+    }
+
+    [Fact]
+    public async Task ARelayRestartPutsEverythingBack()
+    {
+        await using World w = await World.Start();
+        Player a = w.Add(1).Join(ZanHostMode.AnyPlayer, transfer: true);
+        await w.Until(() => a.Room.IsHost, "host");
+        Player b = w.Add(2).Join(ZanHostMode.AnyPlayer, transfer: true);
+        await w.Together(a, b);
+        a.Room.SetState("round", B("4")); a.Room.SetGroups(2, 2); a.Room.SetListing(B("list"));
+        await w.Until(() => b.Room.GetState("round") != null && b.Room.MyGroups == 2, "set");
+        await w.RestartServer();
+        await w.Until(() => a.Events.Count(e => e == "joined") == 2 && b.Events.Count(e => e == "joined") == 2, "rejoined", 40);
+        await w.Until(() => a.Room.IsHost && b.Room.HostSteamId == 1 && b.Room.GetState("round") != null && b.Room.MyGroups == 2, "same host, state and groups", 5);
+        var list = b.Mod.GetListingsAsync();
+        await w.Until(() => list.IsCompleted, "listings");
+        Assert.Single(list.Result);
+    }
+
+    [Fact]
+    public async Task ALostPlayerLeavesAndCanComeBack()
+    {
+        await using World w = await World.Start(s => { s.LostAfterSeconds = 2; s.ForgetAfterSeconds = 60; });
+        Player a = w.Add(1).Join(), b = w.Add(2).Join();
+        await w.Together(a, b);
+        b.Say("hi");
+        await w.Until(() => a.Messages.Count == 1, "message");
+        // A crash: no goodbye.
+        w.Players.Remove(b);
+        b.Core.GetType().GetField("link", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(b.Core).GetType().GetMethod("Close").Invoke(
+            b.Core.GetType().GetField("link", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(b.Core), null);
+        await w.Until(() => a.Room.PlayerCount == 1 && a.Events.Contains("out 2"), "left after a while", 15);
+        Player again = w.Add(2).Join();
+        await w.Together(a, again);
+    }
+
+    [Fact]
+    public async Task StrangersGetNoAnswer()
+    {
+        await using World w = await World.Start();
+        Player a = w.Add(1).Join();
+        await w.Until(() => a.Room.State == ZanRoomState.Joined, "joined");
+        using var udp = new UdpClient();
+        udp.Connect(IPAddress.Loopback, w.Server.UdpPort);
+        for (int i = 0; i < 500; i++) udp.Send(RandomNumberGenerator.GetBytes(i % 100 + 1));
+        await w.For(0.5);
+        Assert.Equal(0, udp.Available);
+        Assert.Equal(ZanConnection.Connected, a.Core.Connection);
+
+        using var http = new HttpClient();
+        foreach (byte[] body in new[] { new byte[0], [1, 0], [9, 9, 9], [1, 0, 0, 5, 1, 2, 3, 4] })
+        {
+            byte[] answer = await (await http.PostAsync(w.Server.HttpUrl + "/api/join", new ByteArrayContent(body))).Content.ReadAsByteArrayAsync();
+            Assert.NotEqual(0, answer[0]);
+        }
+        // A test login that came through a web server is not local.
+        var forwarded = new HttpRequestMessage(HttpMethod.Post, w.Server.HttpUrl + "/api/join") { Content = new ByteArrayContent(new ZanWriter().UShort(1).String("").Bytes(B("test:5")).ToArray()) };
+        forwarded.Headers.Add("X-Forwarded-For", "8.8.8.8");
+        Assert.NotEqual(0, (await (await http.SendAsync(forwarded)).Content.ReadAsByteArrayAsync())[0]);
+    }
+
+    [Fact]
+    public async Task ModsAreToldWhenARelayIsMissing()
+    {
+        await using World w = await World.Start();
+        string old = w.Settings.HttpUrl;
+        await w.Server.DisposeAsync();
+        Player a = w.Add(1).Join();
+        var list = a.Mod.GetListingsAsync();
+        await w.Until(() => a.Core.Connection == ZanConnection.Offline, "offline");
+        Assert.Equal(ZanSendResult.NotJoined, a.Say("x"));
+        await w.Until(() => list.IsCompleted, "empty list", 12);
+        Assert.Empty(list.Result);
+        await w.StartServer();
+        await w.Until(() => a.Room.State == ZanRoomState.Joined, "joins by itself", 40);
+    }
+
+    [Fact]
+    public async Task EveryLobbyRoomsFollowThePlayer()
+    {
+        await using World w = await World.Start();
+        Player a = w.Add(1).Join(every: true), once = w.Add(2).Join();
+        await w.Together(a, once);
+        foreach (Player p in w.Players) p.Core.SetLobby("lobby-2", 1);
+        await w.Until(() => a.Events.Count(e => e == "joined") == 2, "in the next lobby");
+        Assert.Equal(ZanRoomState.Closed, once.Room.State);
+        a.Core.Enabled = false;
+        await w.For(0.2);
+        Assert.Equal(ZanConnection.Idle, a.Core.Connection);
+        a.Core.Enabled = true;
+        await w.Until(() => a.Room.State == ZanRoomState.Joined, "switched back on");
+    }
+}
