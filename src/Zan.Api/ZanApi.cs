@@ -121,9 +121,9 @@ namespace ZAN
         public ZanHostMode HostMode { get; set; } = ZanHostMode.None;
         /// <summary>For <see cref="ZanHostMode.AnyPlayer"/>: when the host leaves, another player takes over instead of the room closing.</summary>
         public bool HostTransfer { get; set; }
-        /// <summary>For <see cref="ZanHostMode.GameHost"/>: closes the room when it has been paused this long. 0 for no limit.</summary>
+        /// <summary>For <see cref="ZanHostMode.GameHost"/>: closes the room when it has been paused this long. 0 for the relay's default of 10 minutes. The most is 60 minutes.</summary>
         public int PauseLimitSeconds { get; set; }
-        /// <summary>Join again in every lobby the player enters, until <see cref="IZanRoom.Leave"/>. Meant for mods that are always on.</summary>
+        /// <summary>Join again in every lobby the player enters, until <see cref="IZanRoom.Leave"/>. Meant for mods that are always on. When the room closes because it was paused for too long, it starts again once the lobby's host is there with the mod.</summary>
         public bool EveryLobby { get; set; }
     }
 

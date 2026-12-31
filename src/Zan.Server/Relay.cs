@@ -385,6 +385,15 @@ public sealed partial class Relay : IDisposable
         foreach (Room room in lobby.Rooms.ToArray()) if (room.HostMode == ZanHostMode.GameHost) SetHost(room, room.Members.Find(m => m.SteamId == lobby.Host));
     }
 
+    /// <summary>Players whose room closed after a long pause come back when its host is here.</summary>
+    private void TellWhoGaveUp(Room room)
+    {
+        if (room.HostMode != ZanHostMode.GameHost) return;
+        foreach (Session s in lobbies[room.Key.lobby].Sessions)
+            if (!room.Members.Any(m => m.Session == s))
+                foreach (var (slot, mod) in s.Mods) if (mod.Record.Id == room.Key.mod) s.Send(0, new ZanWriter().Byte((byte)Op.HostIsHere).Byte(slot).String(room.Key.name));
+    }
+
     private void SetHost(Room room, Member host)
     {
         if (room.Host == host) return;
@@ -394,6 +403,7 @@ public sealed partial class Relay : IDisposable
         hostsChanged = true;
         players.Write($"{Describe(room)}: host is {host?.SteamId.ToString() ?? "nobody"}{(room.IsPaused ? ", paused" : "")}");
         if (room.IsPaused && !wasPaused) room.PausedAt = Environment.TickCount64;
+        if (host != null) TellWhoGaveUp(room);
         if (host != null) foreach (Member other in room.Members) if (other != host) Introduce(other, host);
         foreach (Member m in room.Members)
         {
@@ -442,12 +452,13 @@ public sealed partial class Relay : IDisposable
             rooms[key] = room = new Room
             {
                 Key = key, Record = mod.Record, Limits = mod.Limits, HostMode = (ZanHostMode)mode, HostTransfer = transfer,
-                PauseLimitSeconds = Math.Max(0, pauseLimit), Restored = restoring, PausedAt = Environment.TickCount64
+                PauseLimitSeconds = Math.Min(pauseLimit > 0 ? pauseLimit : settings.PauseLimitSeconds, settings.MaxPauseLimitSeconds), Restored = restoring, PausedAt = Environment.TickCount64
             };
             lobby.Rooms.Add(room);
             if (oldHosts.Remove(key, out ulong former) && room.HostMode == ZanHostMode.AnyPlayer && former != s.SteamId) room.FormerHost = former;
             hostsChanged = true;
         }
+        if (room.FormerHost != 0) room.Restored |= restoring;
         if (room.Members.Count >= Math.Min(room.Limits.RoomPlayers, 250)) { Refuse(s, handle, ZanCloseReason.RoomFull, "The room is full."); return; }
 
         // Numbers go round, so a late packet about someone who left isn't taken for a new player.
@@ -471,7 +482,7 @@ public sealed partial class Relay : IDisposable
         SendCount(room, member);
 
         bool takesOver = restoring && room.FormerHost == s.SteamId;
-        if (room.Host == member) return;
+        if (room.Host == member) { TellWhoGaveUp(room); return; }
         if (room.HostMode == ZanHostMode.AnyPlayer && (room.Host == null || takesOver)) SetHost(room, member);
         else if (room.HostMode == ZanHostMode.GameHost && lobby.Host == s.SteamId) SetHost(room, member);
         else if (room.Host != null)
@@ -735,7 +746,7 @@ public sealed partial class Relay : IDisposable
                 hostsChanged = true;
                 if (room.Restored && !room.HostTransfer) { Close(room, ZanCloseReason.HostLeft, "The host left."); continue; }
             }
-            if (room.IsPaused && room.PauseLimitSeconds > 0 && now - room.PausedAt > room.PauseLimitSeconds * 1000L)
+            if (room.IsPaused && now - room.PausedAt > room.PauseLimitSeconds * 1000L)
                 Close(room, ZanCloseReason.PauseLimit, "The room was paused for too long.");
         }
         SaveHosts();

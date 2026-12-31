@@ -432,6 +432,59 @@ public class RelayTests
     }
 
     [Fact]
+    public async Task SomeoneNewFirstAfterARestartDoesNotKeepTheRoomOpen()
+    {
+        await using World w = await World.Start(s => { s.HostReturnSeconds = 8; s.JoinsPerMinutePerIp = 1000; });
+        Player a = w.Add(1).Join(ZanHostMode.AnyPlayer);
+        await w.Until(() => a.Room.IsHost, "host");
+        Player b = w.Add(2).Join(ZanHostMode.AnyPlayer);
+        await w.Together(a, b);
+        await w.For(1.2); // the hosts are written once a second
+        w.Players.Remove(a); w.Players.Remove(b);
+        await w.RestartServer();
+        Player c = w.Add(3).Join(ZanHostMode.AnyPlayer);
+        await w.Until(() => c.Room.IsHost, "someone new opens the room");
+        w.Players.Add(b);
+        await w.Until(() => b.Events.Count(e => e == "joined") == 2, "the other one is back", 7);
+        await w.Until(() => b.Events.Contains("closed HostLeft") && c.Events.Contains("closed HostLeft"), "closed", 15);
+    }
+
+    [Theory]
+    [InlineData(0), InlineData(-5), InlineData(1000000)]
+    public async Task NoPausedRoomStaysForever(int asked)
+    {
+        await using World w = await World.Start(s => { s.PauseLimitSeconds = asked > 0 ? 1000 : 1; s.MaxPauseLimitSeconds = asked > 0 ? 1 : 1000; });
+        Player a = w.Add(1, gameHost: 99).Join(ZanHostMode.GameHost, pauseLimit: asked);
+        await w.Until(() => a.Room.IsPaused, "paused");
+        await w.Until(() => a.Events.Contains("closed PauseLimit"), "closed", 5);
+        Assert.Equal(ZanRoomState.Closed, a.Room.State);
+    }
+
+    [Fact]
+    public async Task ARoomForEveryLobbyComesBackWithItsHost()
+    {
+        await using World w = await World.Start(s => { s.JoinsPerMinutePerIp = 1000; s.PauseLimitSeconds = 1; });
+        Player Every(Player p) => p.Join(ZanHostMode.GameHost, every: true);
+        int Joined(Player p) => p.Events.Count(e => e == "joined");
+        Player a = Every(w.Add(1)), b = Every(w.Add(2));
+        await w.Until(() => a.Room.IsHost && b.Room.PlayerCount == 2, "together");
+        void Host(ulong id) { foreach (Player p in w.Players) p.Core.SetLobby(World.Lobby, id); }
+        Host(99);
+        await w.Until(() => w.Players.All(p => p.Events.Contains("closed PauseLimit")), "closed");
+        await w.For(2.5);
+        Assert.All(w.Players, p => Assert.Equal((1, ZanRoomState.Waiting), (Joined(p), p.Room.State))); // doesn't open again by itself
+
+        Host(2); // one of them becomes the host
+        await w.Until(() => b.Room.IsHost && a.Room.State == ZanRoomState.Joined && a.Room.HostSteamId == 2 && a.Room.PlayerCount == 2, "both back");
+        Assert.Equal((2, 2), (Joined(a), Joined(b)));
+
+        Host(4);
+        await w.Until(() => w.Players.All(p => p.Events.Count(e => e == "closed PauseLimit") == 2), "closed again");
+        Player d = Every(w.Add(4, gameHost: 4)); // the host only comes to the relay now
+        await w.Until(() => d.Room.IsHost && w.Players.All(p => p.Room.PlayerCount == 3), "everyone back");
+    }
+
+    [Fact]
     public async Task AListingSurvivesAPauseAndARestart()
     {
         await using World w = await World.Start(s => s.JoinsPerMinutePerIp = 1000);

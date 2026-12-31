@@ -392,18 +392,29 @@ public class WebTests
         Assert.StartsWith("Steam can't be reached", (await Find("SomeOne_1", HttpStatusCode.NotFound)).GetProperty("error").GetString());
     }
 
+    private sealed class Failures : Microsoft.Extensions.Logging.ILogger
+    {
+        private int count;
+        public int Count => Volatile.Read(ref count);
+        public IDisposable BeginScope<T>(T state) => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel level) => true;
+        public void Log<T>(Microsoft.Extensions.Logging.LogLevel level, Microsoft.Extensions.Logging.EventId id, T state, Exception e, Func<T, Exception, string> text) => Interlocked.Increment(ref count);
+    }
+
     [Fact]
     public async Task SigningOutIsSavedOnceThatWorksAgain()
     {
         string folder = Path.Combine(Path.GetTempPath(), "zan-tests", Guid.NewGuid().ToString("N"));
         var log = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
-        var sessions = new WebSessions(folder, log, 0.2);
+        var failures = new Failures();
+        var sessions = new WebSessions(folder, failures, 0.2);
         string token = sessions.Create(Author);
         Assert.Equal(Author, new WebSessions(folder, log).Find(token));
         string block = Path.Combine(folder, "web-sessions.json.new");
         Directory.CreateDirectory(block); // can't be written
         sessions.Remove(token);
-        await Task.Delay(500);
+        for (int i = 0; i < 100 && failures.Count < 3; i++) await Task.Delay(100);
+        Assert.InRange(failures.Count, 3, 100); // trying again failed too, more than once
         Assert.Equal(Author, new WebSessions(folder, log).Find(token));
         Directory.Delete(block);
         for (int i = 0; i < 50 && new WebSessions(folder, log).Find(token) != 0; i++) await Task.Delay(100);

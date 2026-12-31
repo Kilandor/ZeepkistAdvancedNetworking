@@ -44,6 +44,11 @@ public sealed class Settings
     /// <summary>After a restart of the relay, a room's host gets it back when returning within this time.</summary>
     public double HostReturnSeconds { get; set; } = 60;
 
+    /// <summary>A room whose game host is missing closes after this long, unless the mod asks for another time.</summary>
+    public int PauseLimitSeconds { get; set; } = 600;
+    /// <summary>The longest a mod can ask for.</summary>
+    public int MaxPauseLimitSeconds { get; set; } = 3600;
+
     public int JoinsPerMinutePerIp { get; set; } = 20;
     public int SessionsPerIp { get; set; } = 10;
     public int BytesPerSecondPerPlayer { get; set; } = 256 * 1024;

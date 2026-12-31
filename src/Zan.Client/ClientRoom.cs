@@ -34,6 +34,7 @@ namespace ZAN.Client
         private ZanHostMode hostMode;
         private bool requested, created;
         private string sitsOutLobby;
+        private bool sitsOutPause;
 
         private readonly Dictionary<byte, ulong> players = new Dictionary<byte, ulong>();
         private readonly HashSet<ulong> announced = new HashSet<ulong>();
@@ -57,6 +58,9 @@ namespace ZAN.Client
 
         /// <summary>An every-lobby room that was closed waits for the next lobby.</summary>
         public bool SitsOut => sitsOutLobby != null && sitsOutLobby == mod.Core.LobbyId;
+
+        /// <summary>A room that closed because its host was missing for too long can start again.</summary>
+        public void HostIsHere() { if (sitsOutPause) sitsOutLobby = null; }
 
         public event Action Joined;
         public event Action<ZanCloseReason> Closed;
@@ -119,6 +123,7 @@ namespace ZAN.Client
         {
             requested = false;
             Handle = 0;
+            HostIsHere(); // it may have come while this player was away
             if (State == ZanRoomState.Joined) Rejoin();
         }
 
@@ -254,6 +259,7 @@ namespace ZAN.Client
             if (reason == ZanCloseReason.LeftLobby) { if (State == ZanRoomState.Joined) Rejoin(); return; }
             if (reason == ZanCloseReason.Refused || reason == ZanCloseReason.RoomFull) mod.Core.Options.Warn($"{mod.Id}: can't be in room \"{Name}\": {why}");
             sitsOutLobby = mod.Core.LobbyId;
+            sitsOutPause = reason == ZanCloseReason.PauseLimit;
             backup = null;
             Finish(reason, !options.EveryLobby);
         }

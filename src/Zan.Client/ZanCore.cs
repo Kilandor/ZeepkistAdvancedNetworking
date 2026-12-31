@@ -124,8 +124,13 @@ namespace ZAN.Client
             id = id ?? "";
             if (id != "" && (id != lobbyId || hostSteamId != gameHost)) options.Detail($"In lobby {id}, its host is {(hostSteamId == 0 ? "not known yet" : hostSteamId.ToString())}");
             else if (id != lobbyId) options.Detail("Not in a lobby");
+            bool becameHost = hostSteamId == SteamId && hostSteamId != gameHost;
             gameHost = hostSteamId;
-            if (id == lobbyId) return;
+            if (id == lobbyId)
+            {
+                if (becameHost) foreach (ClientMod mod in Mods) foreach (ClientRoom room in mod.Rooms) room.HostIsHere();
+                return;
+            }
             lobbyId = id;
             foreach (ClientRoom room in Mods.SelectMany(m => m.Rooms).ToArray()) room.LobbyChanged();
         }
@@ -419,6 +424,11 @@ namespace ZAN.Client
                 case Op.ModAnswer:
                     byte slot = r.Byte();
                     if (slot < Mods.Count) Mods[slot].Answered(r);
+                    return;
+                case Op.HostIsHere:
+                    byte of = r.Byte();
+                    string name = r.String() ?? "";
+                    if (of < Mods.Count) Mods[of].Rooms.Find(x => x.Name == name)?.HostIsHere();
                     return;
                 case Op.Listings:
                     uint request = r.UInt();

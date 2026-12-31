@@ -49,7 +49,7 @@ A listing holds the lobby's ID, and that is enough to join, also when the lobby 
 |---|---|
 | `None` | Everyone is equal |
 | `AnyPlayer` | The first player in the room. With `HostTransfer` another player takes over when the host leaves, otherwise the room closes |
-| `GameHost` | The lobby's own host. The room is paused while that player doesn't have your mod |
+| `GameHost` | The lobby's own host. The room is paused while that player doesn't have your mod, and closes after 10 minutes of that. Change it with `PauseLimitSeconds`, up to an hour. With `EveryLobby` it starts again once a host with your mod is there |
 
 ## Limits
 

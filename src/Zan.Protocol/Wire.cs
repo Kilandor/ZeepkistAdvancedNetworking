@@ -44,6 +44,8 @@ namespace ZAN.Protocol
         // Server to client
         ModAnswer = 101, Listings = 103,
         RoomJoined = 110, RoomClosed = 111, Message = 112, State = 113, Groups = 114, Player = 115, PlayerLeft = 116, Count = 117, Host = 118,
+        /// <summary>For players who are not in a room: it has its host now. Mod slot and room name.</summary>
+        HostIsHere = 119,
         Pong = 120, Bundle = 121,
         /// <summary>The server dropped something because of a limit.</summary>
         Dropped = 130
