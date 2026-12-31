@@ -36,7 +36,7 @@ A key belongs to one mod: your plugin's GUID has to match it. Dev keys work for 
 | `Send` | Events. Always arrive, in order |
 | `SendLatest` | Positions and other things that are soon out of date. Only the newest value counts |
 | `SetState` | Settings and scores. Players who join later get them too |
-| `SetListing` | Announcing a session to players in other lobbies, read with `GetListingsAsync` |
+| `SetListing` | Announcing a session to players in other lobbies, read with `GetListingsAsync`. Only for rooms with a host |
 
 `Send` and `SendLatest` can go to everyone, the host, one player or groups. The relay sends nothing to anyone else.
 

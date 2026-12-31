@@ -463,6 +463,7 @@ namespace ZAN.Client
 
         private ZanSendResult SetListing(byte[] data, bool restoring)
         {
+            if (hostMode == ZanHostMode.None) return ZanSendResult.NotHost;
             ZanSendResult result = Allowed(data?.Length ?? 0, mod.Limits?.ListingBytes ?? 0, true);
             if (result != ZanSendResult.Sent) return result;
             listing = data;

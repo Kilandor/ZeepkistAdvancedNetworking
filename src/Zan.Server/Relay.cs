@@ -624,7 +624,7 @@ public sealed partial class Relay : IDisposable
     {
         Room room = from.Room;
         byte[] data = r.Bytes();
-        if (!room.Controls(from) || data?.Length > room.Limits.ListingBytes) return;
+        if (room.HostMode == ZanHostMode.None || !room.Controls(from) || data?.Length > room.Limits.ListingBytes) return;
         bool restoring = r.Remaining > 0 && r.Bool();
         if (restoring && (room.Listing != null || room.ListingChosen)) return; // someone else was faster
         if (data != null && room.Listing == null && rooms.Values.Count(x => x.Listing != null && x.Record.Id == room.Record.Id) >= room.Limits.Listings)

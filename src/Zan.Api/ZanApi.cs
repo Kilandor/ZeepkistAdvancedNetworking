@@ -260,7 +260,7 @@ namespace ZAN
 
         /// <summary>
         /// Announces this room to players outside the lobby, with your own details in <paramref name="data"/>. Send it again only when the details change.
-        /// It goes away with the room. With a host, only the host may do this. Null removes it.
+        /// It goes away with the room. Only the host may do this, so a room without a host can't be announced. Null removes it.
         /// </summary>
         ZanSendResult SetListing(byte[] data);
 

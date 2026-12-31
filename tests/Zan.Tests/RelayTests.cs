@@ -431,6 +431,23 @@ public class RelayTests
         Assert.NotNull(b.Room.GetState("k"));
     }
 
+    [Fact]
+    public async Task ARoomWithoutAHostCantBeListed()
+    {
+        await using World w = await World.Start();
+        Player a = w.Add(1).Join(), b = w.Add(2).Join();
+        await w.Together(a, b);
+        Assert.Equal(ZanSendResult.NotHost, a.Room.SetListing(B("x")));
+        // A changed client that sends it anyway.
+        a.Room.GetType().GetField("hostMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(a.Room, ZanHostMode.AnyPlayer);
+        a.Room.GetType().GetProperty("HostSteamId").SetValue(a.Room, 1UL);
+        Assert.Equal(ZanSendResult.Sent, a.Room.SetListing(B("x")));
+        await w.For(0.3);
+        var list = b.Mod.GetListingsAsync();
+        await w.Until(() => list.IsCompleted, "listings");
+        Assert.Empty(await list);
+    }
+
     [Theory]
     [InlineData(true), InlineData(false)]
     public async Task AnOldHostsListingStaysReplaced(bool hostAgain)
